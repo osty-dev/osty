@@ -1,0 +1,39 @@
+Osty Source-Available License Notice
+Copyright 2026 The Osty Authors
+
+This notice applies to the source-available components of Osty listed in the
+root LICENSE file, including osty-edge and osty-proxy (cmd/osty-edge,
+cmd/osty-proxy, internal/edge/, internal/edgecache/, internal/edgeaudit/,
+deploy/helm/osty-edge/, and analyzers/).
+
+These components are source-available. They are not open source.
+
+You may:
+
+  1. Read, inspect, and audit the source code in full.
+  2. Compile the source code yourself and verify that the resulting binaries
+     match the binaries you run.
+  3. Run, modify, and use the source code and your own builds for your
+     organisation's internal use, including inside your own infrastructure
+     and cloud accounts.
+
+You may not:
+
+  1. Redistribute, sublicense, sell, or offer these components, modified or
+     unmodified, as part of a commercial product or hosted service that
+     competes with Osty.
+  2. Remove or alter this notice or any copyright notice.
+
+No trademark rights are granted.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE
+OR OTHER DEALINGS IN THE SOFTWARE.
+
+Status of this notice: this file records the intended source-available terms
+under VISION.md H-6. The final legal text (Business Source License or
+Functional Source License) will be finalized with counsel before any public
+release, and that final text will replace this notice.

@@ -1,0 +1,92 @@
+version: 2
+
+project_name: osty
+
+dist: bin/goreleaser
+
+before:
+  hooks:
+    - go mod verify
+
+builds:
+  - id: osty
+    main: ./cmd/osty
+    binary: osty
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/osty-io/osty/internal/buildinfo.version={{ .Version }}
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+  - id: osty-sensor
+    main: ./cmd/osty-sensor
+    binary: osty-sensor
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/osty-io/osty/internal/buildinfo.version={{ .Version }}
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: osty
+    ids:
+      - osty
+    formats:
+      - tar.gz
+    name_template: "osty_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - NOTICE
+      - licenses/LICENSE-APACHE-2.0
+      - licenses/LICENSE-SOURCE-AVAILABLE.txt
+
+  - id: osty-sensor
+    ids:
+      - osty-sensor
+    formats:
+      - tar.gz
+    name_template: "osty-sensor_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - NOTICE
+      - licenses/LICENSE-APACHE-2.0
+      - src: internal/sensor/ebpf/LICENSE
+        dst: licenses/ebpf
+        strip_parent: true
+      - src: internal/sensor/ebpf/LICENSE.GPL-2.0
+        dst: licenses/ebpf
+        strip_parent: true
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot"
+
+changelog:
+  sort: asc
+
+release:
+  github:
+    owner: osty-dev
+    name: osty
+  name_template: "osty v{{ .Version }}"
+  footer: |
+    Verify a download against `checksums.txt` before you run it, or install with `packaging/cli/install.sh`, which checks the SHA-256 first.
+    `osty` is distributed under `Apache-2.0 AND LicenseRef-Osty-Source-Available`; `osty-sensor` is distributed under `Apache-2.0`.

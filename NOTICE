@@ -1,0 +1,22 @@
+Osty
+Copyright 2026 The Osty Authors
+
+Osty is licensed per component under a three-tier split.
+See LICENSE for the component licensing map and licenses/ for the full license texts.
+
+Apache License 2.0 components: see licenses/LICENSE-APACHE-2.0.
+Source-available components: see licenses/LICENSE-SOURCE-AVAILABLE.txt.
+Proprietary components (all rights reserved): see licenses/LICENSE-PROPRIETARY.txt.
+
+Each binary is distributed under the combination of the tiers it links, as declared in the Binary distributions section of LICENSE and verified by tools/licensecheck.
+osty-sensor is Apache-2.0.
+osty is Apache-2.0 AND LicenseRef-Osty-Source-Available, because it links the source-available policy evaluator, edge cache and reachability engine.
+osty-edge and osty-proxy are LicenseRef-Osty-Source-Available.
+osty-brain and osty-control are LicenseRef-Osty-Proprietary.
+Every container image ships LICENSE, NOTICE and licenses/ in /usr/share/doc/osty/, and the osty-sensor image also ships the eBPF license texts in /usr/share/doc/osty/ebpf/.
+
+The Linux eBPF kernel programs in internal/sensor/ebpf/bpf/ are licensed separately.
+This covers sensor.bpf.c and the compiled sensor_x86_bpfel.o and sensor_arm64_bpfel.o objects that are embedded into the osty-sensor binary and loaded into the Linux kernel at runtime.
+They are dual-licensed under the MIT License or the GNU General Public License version 2.0, at your option (SPDX: MIT OR GPL-2.0-only).
+The programs declare this to the kernel through their "Dual MIT/GPL" license section, which the kernel requires for GPL-only BPF helpers.
+See internal/sensor/ebpf/LICENSE and internal/sensor/ebpf/LICENSE.GPL-2.0.

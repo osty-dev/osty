@@ -1,0 +1,37 @@
+class Osty < Formula
+  desc "Pre-install supply-chain firewall, provenance and policy CLI for software fleets"
+  homepage "https://osty.dev"
+  version "{{VERSION}}"
+  license all_of: ["Apache-2.0", "LicenseRef-Osty-Source-Available"]
+
+  on_macos do
+    on_arm do
+      url "https://github.com/osty-dev/osty/releases/download/v{{VERSION}}/osty_{{VERSION}}_darwin_arm64.tar.gz"
+      sha256 "{{SHA256_DARWIN_ARM64}}"
+    end
+    on_intel do
+      url "https://github.com/osty-dev/osty/releases/download/v{{VERSION}}/osty_{{VERSION}}_darwin_amd64.tar.gz"
+      sha256 "{{SHA256_DARWIN_AMD64}}"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/osty-dev/osty/releases/download/v{{VERSION}}/osty_{{VERSION}}_linux_arm64.tar.gz"
+      sha256 "{{SHA256_LINUX_ARM64}}"
+    end
+    on_intel do
+      url "https://github.com/osty-dev/osty/releases/download/v{{VERSION}}/osty_{{VERSION}}_linux_amd64.tar.gz"
+      sha256 "{{SHA256_LINUX_AMD64}}"
+    end
+  end
+
+  def install
+    bin.install "osty"
+    prefix.install "LICENSE", "NOTICE", "licenses"
+  end
+
+  test do
+    assert_match "osty #{version}", shell_output("#{bin}/osty version")
+  end
+end
