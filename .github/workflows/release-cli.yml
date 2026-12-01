@@ -34,8 +34,8 @@ env:
   DEFAULT_SOURCE_REPOSITORY: ohigs/osty
   HOMEBREW_TAP_REPOSITORY: osty-dev/homebrew-tap
   DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
-  COSIGN_CERTIFICATE_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release-cli.yml@${{ github.ref }}
-  COSIGN_CERTIFICATE_OIDC_ISSUER: https://token.actions.githubusercontent.com
+  RELEASE_SIGNING_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release-cli.yml@${{ github.ref }}
+  RELEASE_SIGNING_OIDC_ISSUER: https://token.actions.githubusercontent.com
 
 jobs:
   release:
@@ -142,7 +142,7 @@ jobs:
             echo "- publish: \`$publish\`"
             echo "- prerelease: \`$prerelease\`"
             echo "- source: \`$source_repository@$source_ref\`"
-            echo "- signing identity: \`$COSIGN_CERTIFICATE_IDENTITY\`"
+            echo "- signing identity: \`$RELEASE_SIGNING_IDENTITY\`"
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -254,8 +254,8 @@ jobs:
           set -euo pipefail
           bundle=bin/goreleaser/checksums.txt.sigstore.json
           [ -s "$bundle" ] || { echo "::error::GoReleaser wrote no $bundle" >&2; exit 1; }
-          cosign verify-blob --bundle "$bundle" --certificate-identity "$COSIGN_CERTIFICATE_IDENTITY" --certificate-oidc-issuer "$COSIGN_CERTIFICATE_OIDC_ISSUER" bin/goreleaser/checksums.txt
-          echo "- checksums.txt signed by \`$COSIGN_CERTIFICATE_IDENTITY\`" >> "$GITHUB_STEP_SUMMARY"
+          cosign verify-blob --bundle "$bundle" --certificate-identity "$RELEASE_SIGNING_IDENTITY" --certificate-oidc-issuer "$RELEASE_SIGNING_OIDC_ISSUER" bin/goreleaser/checksums.txt
+          echo "- checksums.txt signed by \`$RELEASE_SIGNING_IDENTITY\`" >> "$GITHUB_STEP_SUMMARY"
       - name: Install from the built artifacts with install.sh
         run: |
           set -euo pipefail

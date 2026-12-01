@@ -92,6 +92,17 @@ signature_identity_regexp() {
 	printf '%s%s$' "$signature_workflow_prefix" "$escaped"
 }
 
+cosign_without_env_flags() {
+	local name
+	local -a unset_flags=()
+	for name in $(compgen -e); do
+		case "$name" in
+		COSIGN_*) unset_flags+=(-u "$name") ;;
+		esac
+	done
+	env ${unset_flags[@]+"${unset_flags[@]}"} cosign "$@"
+}
+
 verify_checksums_signature() {
 	local version="$1" required="$2" bundle_url="$3" bundle="$work_dir/checksums.txt.sigstore.json" identity
 	if ! cosign version >/dev/null 2>&1; then
@@ -109,7 +120,7 @@ verify_checksums_signature() {
 		return 0
 	fi
 	identity="$(signature_identity_regexp "$version")"
-	if ! cosign verify-blob --bundle "$bundle" --certificate-oidc-issuer "$signature_oidc_issuer" --certificate-identity-regexp "$identity" "$work_dir/checksums.txt" >"$work_dir/cosign.log" 2>&1; then
+	if ! cosign_without_env_flags verify-blob --bundle "$bundle" --certificate-oidc-issuer "$signature_oidc_issuer" --certificate-identity-regexp "$identity" "$work_dir/checksums.txt" >"$work_dir/cosign.log" 2>&1; then
 		die "cosign rejected the checksums.txt signature (issuer $signature_oidc_issuer, identity $identity): $(tail -n 3 "$work_dir/cosign.log" | tr '\n' ' '); nothing was extracted or installed"
 	fi
 	say "signature verified: checksums.txt signed by the osty-dev/osty release workflow for v$version"
