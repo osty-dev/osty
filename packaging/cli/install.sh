@@ -5,6 +5,9 @@ readonly release_base_url="${OSTY_RELEASE_BASE_URL:-https://github.com/osty-dev/
 readonly latest_release_url="${OSTY_LATEST_RELEASE_URL:-https://github.com/osty-dev/osty/releases/latest}"
 readonly install_dir="${OSTY_INSTALL_DIR:-$HOME/.local/bin}"
 readonly requested_version="${OSTY_VERSION:-latest}"
+readonly require_signature_setting="${OSTY_REQUIRE_SIGNATURE:-0}"
+readonly signature_oidc_issuer="https://token.actions.githubusercontent.com"
+readonly signature_workflow_prefix='^https://github\.com/osty-dev/osty/\.github/workflows/[A-Za-z0-9._-]+\.ya?ml@refs/tags/v'
 
 dry_run=false
 work_dir=""
@@ -21,13 +24,18 @@ usage() {
 usage: install.sh [--dry-run]
 
 Installs the osty CLI from https://github.com/osty-dev/osty/releases after
-verifying the archive against the release checksums.txt (SHA-256).
+verifying the archive against the release checksums.txt (SHA-256). When cosign
+is on PATH, checksums.txt must also carry a valid Sigstore signature from the
+osty-dev/osty release workflow.
 
 environment:
-  OSTY_VERSION           release to install, such as 0.1.0 or v0.1.0 (default latest)
-  OSTY_INSTALL_DIR       directory for the osty binary (default $HOME/.local/bin)
-  OSTY_RELEASE_BASE_URL  release download base URL
-                         (default https://github.com/osty-dev/osty/releases/download)
+  OSTY_VERSION               release to install, such as 0.1.0 or v0.1.0 (default latest)
+  OSTY_INSTALL_DIR           directory for the osty binary (default $HOME/.local/bin)
+  OSTY_RELEASE_BASE_URL      release download base URL
+                             (default https://github.com/osty-dev/osty/releases/download)
+  OSTY_REQUIRE_SIGNATURE     1 fails closed unless cosign verifies checksums.txt (default 0)
+  OSTY_CHECKSUMS_BUNDLE_URL  Sigstore bundle for checksums.txt
+                             (default <release>/checksums.txt.sigstore.json)
 USAGE
 }
 
@@ -70,6 +78,43 @@ detect_arch() {
 	esac
 }
 
+signature_required() {
+	case "$(printf '%s' "$require_signature_setting" | tr '[:upper:]' '[:lower:]')" in
+	1 | true | yes) printf 'true' ;;
+	0 | false | no | "") printf 'false' ;;
+	*) die "OSTY_REQUIRE_SIGNATURE must be 1 or 0, got \"$require_signature_setting\"" ;;
+	esac
+}
+
+signature_identity_regexp() {
+	local escaped="${1//./\\.}"
+	escaped="${escaped//+/\\+}"
+	printf '%s%s$' "$signature_workflow_prefix" "$escaped"
+}
+
+verify_checksums_signature() {
+	local version="$1" required="$2" bundle_url="$3" bundle="$work_dir/checksums.txt.sigstore.json" identity
+	if ! cosign version >/dev/null 2>&1; then
+		if [ "$required" = true ]; then
+			die "OSTY_REQUIRE_SIGNATURE=1 needs a working cosign on PATH to verify checksums.txt; nothing was extracted or installed"
+		fi
+		say "signature: cosign not found, checksums.txt signature not checked (install cosign or set OSTY_REQUIRE_SIGNATURE=1 to require it)"
+		return 0
+	fi
+	if ! curl -fsL --retry 3 -o "$bundle" "$bundle_url"; then
+		if [ "$required" = true ]; then
+			die "could not download the checksums.txt signature bundle $bundle_url; nothing was extracted or installed"
+		fi
+		say "signature: no bundle at $bundle_url, checksums.txt signature not checked"
+		return 0
+	fi
+	identity="$(signature_identity_regexp "$version")"
+	if ! cosign verify-blob --bundle "$bundle" --certificate-oidc-issuer "$signature_oidc_issuer" --certificate-identity-regexp "$identity" "$work_dir/checksums.txt" >"$work_dir/cosign.log" 2>&1; then
+		die "cosign rejected the checksums.txt signature (issuer $signature_oidc_issuer, identity $identity): $(tail -n 3 "$work_dir/cosign.log" | tr '\n' ' '); nothing was extracted or installed"
+	fi
+	say "signature verified: checksums.txt signed by the osty-dev/osty release workflow for v$version"
+}
+
 resolve_version() {
 	local version="$requested_version" effective
 	if [ "$version" = "latest" ]; then
@@ -102,8 +147,9 @@ parse_args() {
 }
 
 main() {
-	local version os arch archive url checksums_url expected actual
+	local version os arch archive url checksums_url bundle_url require_signature expected actual
 	parse_args "$@"
+	require_signature="$(signature_required)"
 	need curl
 	need tar
 	need uname
@@ -113,9 +159,11 @@ main() {
 	archive="osty_${version}_${os}_${arch}.tar.gz"
 	url="$release_base_url/v$version/$archive"
 	checksums_url="$release_base_url/v$version/checksums.txt"
+	bundle_url="${OSTY_CHECKSUMS_BUNDLE_URL:-$checksums_url.sigstore.json}"
 	say "osty $version for $os/$arch"
 	say "archive:   $url"
 	say "checksums: $checksums_url"
+	say "signature: $bundle_url (required: $require_signature)"
 	say "target:    $install_dir/osty"
 	if [ "$dry_run" = true ]; then
 		say "dry run: nothing downloaded or installed"
@@ -124,6 +172,7 @@ main() {
 	work_dir="$(mktemp -d "${TMPDIR:-/tmp}/osty-install.XXXXXX")"
 	curl -fsSL --retry 3 -o "$work_dir/$archive" "$url" || die "could not download $url"
 	curl -fsSL --retry 3 -o "$work_dir/checksums.txt" "$checksums_url" || die "could not download $checksums_url"
+	verify_checksums_signature "$version" "$require_signature" "$bundle_url"
 	expected="$(awk -v name="$archive" '$2 == name || $2 == "*" name { print $1 }' "$work_dir/checksums.txt")"
 	if [ -z "$expected" ] || [ "$(printf '%s\n' "$expected" | wc -l | tr -d ' ')" != "1" ]; then
 		die "checksums.txt has no single entry for $archive"

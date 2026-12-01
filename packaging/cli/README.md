@@ -26,12 +26,17 @@ curl -fsSL https://raw.githubusercontent.com/osty-dev/osty/main/packaging/cli/in
 
 The script downloads `osty_<version>_<os>_<arch>.tar.gz` and `checksums.txt` from the release, checks the archive's SHA-256 with `sha256sum` or `shasum -a 256`, and only then extracts and installs `osty` with mode `0755`.
 A checksum mismatch stops the script before anything is extracted.
+When a working `cosign` is on `PATH`, the script also downloads `checksums.txt.sigstore.json` and runs `cosign verify-blob` on `checksums.txt` before it trusts any checksum.
+The signature must come from a workflow in `github.com/osty-dev/osty` running on the `v<version>` tag, issued by `https://token.actions.githubusercontent.com`, and a rejected signature stops the script before anything is extracted.
+Set `OSTY_REQUIRE_SIGNATURE=1` to fail closed when `cosign` is missing or the release has no signature bundle.
 
 | Variable or flag | Default | Effect |
 | --- | --- | --- |
 | `OSTY_VERSION` | `latest` | Release to install, such as `0.1.0` or `v0.1.0`. |
 | `OSTY_INSTALL_DIR` | `$HOME/.local/bin` | Directory that receives the `osty` binary. |
 | `OSTY_RELEASE_BASE_URL` | `https://github.com/osty-dev/osty/releases/download` | Download base, for a mirror or an internal artifact store. |
+| `OSTY_REQUIRE_SIGNATURE` | `0` | `1` refuses to install unless `cosign` verifies the Sigstore signature on `checksums.txt`. |
+| `OSTY_CHECKSUMS_BUNDLE_URL` | `<release>/checksums.txt.sigstore.json` | Sigstore bundle for `checksums.txt`, for a mirror that stores it elsewhere. |
 | `--dry-run` | off | Print the URLs and target path, then exit without downloading. |
 
 ```bash
@@ -49,6 +54,7 @@ Every [release](https://github.com/osty-dev/osty/releases) publishes these asset
 | `osty_<version>_darwin_amd64.tar.gz`, `osty_<version>_darwin_arm64.tar.gz` | Same as Linux |
 | `osty-sensor_<version>_linux_amd64.tar.gz`, `osty-sensor_<version>_linux_arm64.tar.gz` | `osty-sensor`, `LICENSE`, `NOTICE`, `licenses/LICENSE-APACHE-2.0`, `licenses/ebpf/LICENSE`, `licenses/ebpf/LICENSE.GPL-2.0` |
 | `checksums.txt` | SHA-256 of every archive |
+| `checksums.txt.sigstore.json` | Keyless Sigstore signature bundle for `checksums.txt` from the release workflow |
 
 `osty-sensor` is the Linux host agent, so it ships for Linux only.
 Verify a manual download before you run it:
@@ -60,6 +66,14 @@ tar -xzf osty_0.1.0_linux_amd64.tar.gz osty
 ```
 
 On macOS, use `shasum -a 256 -c --ignore-missing checksums.txt`.
+Check the signature on `checksums.txt` before you trust it:
+
+```bash
+cosign verify-blob --bundle checksums.txt.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/osty-dev/osty/\.github/workflows/[A-Za-z0-9._-]+\.ya?ml@refs/tags/v0\.1\.0$' \
+  checksums.txt
+```
 
 ## Quickstart
 
@@ -96,12 +110,57 @@ Proprietary Osty components such as `osty-brain` and `osty-control` are not part
 
 ## Releasing
 
-Maintainers cut a release from a `v*` tag:
+Releases are cut by `.github/workflows/release-cli.yml` in `osty-dev/osty`, never from a laptop.
+`install.sh` and `osty-dev/osty-action` only trust a `checksums.txt.sigstore.json` whose keyless certificate names a workflow in `github.com/osty-dev/osty` running on the `v<version>` tag, so only that workflow can publish a release they accept.
+
+Maintainers release a version by tagging the release commit of the private source repository first, then the matching public commit of `osty-dev/osty`, with the same signed tag:
 
 ```bash
-goreleaser release --config packaging/cli/.goreleaser.yaml --clean
-python3 packaging/cli/homebrew/render_formula.py --version "$TAG" --checksums bin/goreleaser/checksums.txt --out ../homebrew-tap/Formula/osty.rb
+git -C <source checkout> tag -s v0.1.1 -m "osty 0.1.1"
+git -C <source checkout> push origin v0.1.1
+git -C <osty-dev/osty checkout> tag -s v0.1.1 -m "osty 0.1.1"
+git -C <osty-dev/osty checkout> push origin v0.1.1
 ```
 
-`render_formula.py` fills `homebrew/osty.rb.tmpl` with the version and the four `osty` archive digests from `checksums.txt`, and refuses to render if any digest is missing.
+Each repository's tag points at a commit in its own history.
+Never push the source tag to `osty-dev/osty`, because that publishes every private commit it reaches.
+
+The tag push runs `release-cli.yml` in `osty-dev/osty`, which does the following, in order:
+
+- Refuses to publish unless the ref is a `vX.Y.Z` or `vX.Y.Z-prerelease` tag in `osty-dev/osty` and `vars.OSTY_PINNED_ADVISORY_KEYS` is set.
+- Checks out the Go source from `ohigs/osty` (or `vars.OSTY_SOURCE_REPO`) at the same tag with `secrets.OSTY_SOURCE_READ_TOKEN`, and fails unless the checkout is exactly that tag.
+- Validates the keys with `release.sh check-keys`, runs `goreleaser check` and `goreleaser release --clean` with `.goreleaser.yaml`, which builds every archive, signs `checksums.txt` keylessly with the workflow's GitHub OIDC token, and uploads everything to a draft release.
+- Runs `release.sh verify-dist`, which fails unless all 4 `osty` binaries embed the pinned advisory feed keys.
+- Runs `cosign verify-blob` on `checksums.txt.sigstore.json` with issuer `https://token.actions.githubusercontent.com` and the exact identity `https://github.com/osty-dev/osty/.github/workflows/release-cli.yml@refs/tags/v<version>`.
+- Installs the built archive with `install.sh` and `OSTY_REQUIRE_SIGNATURE=1` from a local mirror, and checks the draft assets match the verified build byte for byte.
+- Publishes the draft, then installs the live release with `install.sh` and `OSTY_REQUIRE_SIGNATURE=1`.
+- Renders `Formula/osty.rb` with `render_formula.py`, commits it to `osty-dev/homebrew-tap` when `secrets.OSTY_HOMEBREW_TAP_TOKEN` is set and the tag is not a prerelease, and keeps it with `checksums.txt` and the bundle as the `osty-cli-<version>` run artifact.
+
+A failure before the publish step leaves at most a draft, which the next run on the tag replaces.
+A published tag is never replaced; fix forward with a new tag.
+
+| Setting in `osty-dev/osty` | Kind | Purpose |
+| --- | --- | --- |
+| `OSTY_PINNED_ADVISORY_KEYS` | Variable | Comma-separated base64 raw Ed25519 public keys of the production advisory feed, from `release.sh pubkey <pem>`. |
+| `OSTY_SOURCE_READ_TOKEN` | Secret | Fine-grained token with read-only `Contents` access to the source repository. |
+| `OSTY_SOURCE_REPO` | Variable, optional | Source repository, default `ohigs/osty`. |
+| `OSTY_HOMEBREW_TAP_TOKEN` | Secret, optional | Fine-grained token with `Contents: write` on `osty-dev/homebrew-tap`; without it the run summary says how to commit the formula by hand. |
+
+`workflow_dispatch` defaults to `dry_run: true`, which builds a GoReleaser snapshot with `--skip=sign,publish`, needs no OIDC token and never touches a release.
+Pass `tag: v0.1.1` to rehearse a tag build, or dispatch from a tag ref with `dry_run: false` to publish it.
+
+`OSTY_PINNED_ADVISORY_KEYS` is passed to the `osty` build as `-X github.com/osty-io/osty/internal/xray.PinnedAdvisoryKeys=<keys>`, so the released `osty xray` trusts `https://feeds.osty.dev/advisories/v1/latest.json` with no flags.
+The guard holds even when GoReleaser runs directly: every non-snapshot run first runs `release.sh check-keys`, and every built `osty` binary must pass `release.sh verify-binary` before anything is archived or published.
+Snapshot builds (`goreleaser release --snapshot`) skip both checks and stay development builds.
+
+To rehearse locally from a clean checkout of the tag, with a checkout of `osty-dev/homebrew-tap` next to it:
+
+```bash
+export OSTY_PINNED_ADVISORY_KEYS="$(packaging/cli/release.sh pubkey advisory-signing.pub.pem)"
+packaging/cli/release.sh release v0.1.1 --tap-dir ../homebrew-tap --skip-publish
+```
+
+The local rehearsal builds and verifies everything with `--skip=publish,sign` and renders the formula, and `release.sh` refuses to publish because a signature made outside the workflow would fail every `install.sh` check.
+`render_formula.py` fills `homebrew/osty.rb.tmpl` with the version and the four `osty` archive digests from `checksums.txt` and refuses to render if any digest is missing.
 GoReleaser's `brews` publisher is deprecated in GoReleaser v2 and its `homebrew_casks` publisher cannot carry a license or a `test do` block, so the formula is rendered from the template and committed to `osty-dev/homebrew-tap`.
+The operator runbook is `docs/runbooks/advisory-feed-and-cli-release.md`.

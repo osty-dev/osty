@@ -48,7 +48,8 @@ This file is machine-checked by tools/licensecheck (mise run check:licenses).
                             verification
    internal/ledger/         offline Evidence Ledger types and chain
                             verification
-   internal/lineage/commitclass/  lineage client packages
+   internal/lineage/cbom/   lineage client packages
+   internal/lineage/commitclass/
    internal/lineage/githistory/
    internal/lineage/ownership/
    internal/lineage/pkgdb/
@@ -100,6 +101,8 @@ This file is machine-checked by tools/licensecheck (mise run check:licenses).
    internal/commands/controlcmd/      osty-control commands
    internal/commands/oidcissuercmd/   osty-oidc-issuer commands
    internal/brain/
+   internal/billing/                  Self-service billing domain and the
+                                      Paddle Merchant of Record adapter
    internal/controlapi/
    internal/campaigns/
    internal/intelsync/

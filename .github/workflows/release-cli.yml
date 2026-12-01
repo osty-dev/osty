@@ -1,0 +1,385 @@
+name: release-cli
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and check the osty and osty-sensor CLI release without signing or publishing anything"
+        type: boolean
+        required: false
+        default: true
+      tag:
+        description: "Release tag to build, such as v0.1.1; empty builds the dispatched tag ref, or the source main branch on a dry run"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-cli-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
+  CLI_RELEASE_REPOSITORY: osty-dev/osty
+  DEFAULT_SOURCE_REPOSITORY: ohigs/osty
+  HOMEBREW_TAP_REPOSITORY: osty-dev/homebrew-tap
+  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+  COSIGN_CERTIFICATE_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release-cli.yml@${{ github.ref }}
+  COSIGN_CERTIFICATE_OIDC_ISSUER: https://token.actions.githubusercontent.com
+
+jobs:
+  release:
+    name: osty CLI release
+    if: ${{ github.event_name == 'workflow_dispatch' || github.repository == 'osty-dev/osty' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: self
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Plan the release
+        id: plan
+        working-directory: self
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          SOURCE_REPOSITORY_OVERRIDE: ${{ vars.OSTY_SOURCE_REPO }}
+          SOURCE_READ_TOKEN_PRESENT: ${{ secrets.OSTY_SOURCE_READ_TOKEN != '' }}
+          PINNED_ADVISORY_KEYS: ${{ vars.OSTY_PINNED_ADVISORY_KEYS }}
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error::$*" >&2
+            exit 1
+          }
+          tag_pattern='^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$'
+          repository_pattern='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+          publish=true
+          if [ "$DRY_RUN" = "true" ]; then
+            publish=false
+          fi
+          tag=""
+          if [ "$publish" = "true" ]; then
+            if [ "$GITHUB_REF_TYPE" != "tag" ] || ! [[ "$GITHUB_REF_NAME" =~ $tag_pattern ]]; then
+              fail "publishing requires a v<major>.<minor>.<patch> tag ref, got $GITHUB_REF; push the tag or dispatch from it, or keep dry_run"
+            fi
+            if [ -n "$INPUT_TAG" ] && [ "$INPUT_TAG" != "$GITHUB_REF_NAME" ]; then
+              fail "the tag input $INPUT_TAG does not match the dispatched tag ref $GITHUB_REF_NAME"
+            fi
+            [ "$GITHUB_REPOSITORY" = "$CLI_RELEASE_REPOSITORY" ] || fail "CLI releases publish only from $CLI_RELEASE_REPOSITORY, because install.sh only trusts its workflows; this run is in $GITHUB_REPOSITORY"
+            [ -n "$PINNED_ADVISORY_KEYS" ] || fail "vars.OSTY_PINNED_ADVISORY_KEYS must hold the production advisory feed keys before publishing (packaging/cli/release.sh pubkey <pem>)"
+            tag="$GITHUB_REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            [[ "$INPUT_TAG" =~ $tag_pattern ]] || fail "the tag input must look like v0.1.1, got $INPUT_TAG"
+            tag="$INPUT_TAG"
+          elif [ "$GITHUB_REF_TYPE" = "tag" ] && [[ "$GITHUB_REF_NAME" =~ $tag_pattern ]]; then
+            tag="$GITHUB_REF_NAME"
+          fi
+          if [ -n "$SOURCE_REPOSITORY_OVERRIDE" ] && [ "$SOURCE_REPOSITORY_OVERRIDE" != "$GITHUB_REPOSITORY" ]; then
+            source_repository="$SOURCE_REPOSITORY_OVERRIDE"
+          elif [ -d cmd/osty ]; then
+            source_repository="$GITHUB_REPOSITORY"
+          elif [ "$GITHUB_REPOSITORY" = "$CLI_RELEASE_REPOSITORY" ]; then
+            source_repository="$DEFAULT_SOURCE_REPOSITORY"
+          else
+            fail "$GITHUB_REPOSITORY has no cmd/osty; set vars.OSTY_SOURCE_REPO to the repository that holds the Go source"
+          fi
+          [[ "$source_repository" =~ $repository_pattern ]] || fail "OSTY_SOURCE_REPO must look like owner/name, got $source_repository"
+          external=false
+          if [ "$source_repository" != "$GITHUB_REPOSITORY" ]; then
+            external=true
+            [ "$SOURCE_READ_TOKEN_PRESENT" = "true" ] || fail "secrets.OSTY_SOURCE_READ_TOKEN must be a read-only token for $source_repository; the CLI source lives there and the checkout refuses to fall back to any other source"
+          fi
+          if [ -n "$tag" ]; then
+            source_ref="refs/tags/$tag"
+          elif [ "$external" = "true" ]; then
+            source_ref="refs/heads/main"
+          else
+            source_ref="$GITHUB_SHA"
+          fi
+          semver="${tag#v}"
+          prerelease=false
+          if [[ "$semver" == *-* ]]; then
+            prerelease=true
+          fi
+          {
+            echo "publish=$publish"
+            echo "tag=$tag"
+            echo "semver=$semver"
+            echo "prerelease=$prerelease"
+            echo "source_repository=$source_repository"
+            echo "source_ref=$source_ref"
+            echo "external=$external"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "PUBLISH=$publish"
+            echo "RELEASE_TAG=$tag"
+            echo "RELEASE_SEMVER=$semver"
+            echo "RELEASE_PRERELEASE=$prerelease"
+          } >> "$GITHUB_ENV"
+          {
+            echo "### osty CLI release plan"
+            echo ""
+            echo "- tag: \`${tag:-none}\`"
+            echo "- publish: \`$publish\`"
+            echo "- prerelease: \`$prerelease\`"
+            echo "- source: \`$source_repository@$source_ref\`"
+            echo "- signing identity: \`$COSIGN_CERTIFICATE_IDENTITY\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ steps.plan.outputs.source_repository }}
+          ref: ${{ steps.plan.outputs.source_ref }}
+          token: ${{ steps.plan.outputs.external == 'true' && secrets.OSTY_SOURCE_READ_TOKEN || github.token }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pin the source to the release tag
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error::$*" >&2
+            exit 1
+          }
+          [ -d cmd/osty ] && [ -d cmd/osty-sensor ] || fail "the source checkout has no cmd/osty or cmd/osty-sensor"
+          head="$(git rev-parse HEAD)"
+          if [ -n "$RELEASE_TAG" ]; then
+            tagged="$(git rev-parse -q --verify "refs/tags/$RELEASE_TAG^{commit}")" || fail "the source repository has no tag $RELEASE_TAG"
+            [ "$head" = "$tagged" ] || fail "source tag $RELEASE_TAG points at $tagged but the checkout is $head"
+          elif [ "$PUBLISH" = "true" ]; then
+            fail "a publish run must build a tagged source"
+          fi
+          [ -z "$(git status --porcelain)" ] || fail "the source checkout is not clean"
+          echo "- source commit: \`$head\`" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: source/go.mod
+          cache-dependency-path: source/go.sum
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4
+        with:
+          working_directory: source
+          install: true
+          install_args: goreleaser
+          cache: true
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        if: ${{ steps.plan.outputs.publish == 'true' }}
+      - name: Check the pinned advisory feed keys
+        env:
+          OSTY_PINNED_ADVISORY_KEYS: ${{ vars.OSTY_PINNED_ADVISORY_KEYS }}
+        run: |
+          set -euo pipefail
+          if [ -n "$OSTY_PINNED_ADVISORY_KEYS" ]; then
+            packaging/cli/release.sh check-keys "$OSTY_PINNED_ADVISORY_KEYS"
+          elif [ "$PUBLISH" = "true" ]; then
+            echo "::error::vars.OSTY_PINNED_ADVISORY_KEYS is empty; a published osty must pin the production advisory feed keys" >&2
+            exit 1
+          else
+            echo "::notice::vars.OSTY_PINNED_ADVISORY_KEYS is empty, so this dry run builds osty without pinned advisory feed keys"
+          fi
+      - name: Refuse a tag that is already released
+        if: ${{ steps.plan.outputs.publish == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          err="$RUNNER_TEMP/release-view.err"
+          if draft="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>"$err")"; then
+            if [ "$draft" != "true" ]; then
+              echo "::error::$GITHUB_REPOSITORY already has a published $RELEASE_TAG release; published releases are never replaced, so cut a new tag" >&2
+              exit 1
+            fi
+            echo "::notice::replacing the existing $RELEASE_TAG draft"
+          elif grep -q "release not found" "$err"; then
+            echo "no $RELEASE_TAG release exists yet"
+          else
+            cat "$err" >&2
+            exit 1
+          fi
+      - name: Check the GoReleaser config
+        run: goreleaser check --config packaging/cli/.goreleaser.yaml
+      - name: Rehearse the release with a GoReleaser snapshot
+        if: ${{ steps.plan.outputs.publish != 'true' }}
+        env:
+          OSTY_PINNED_ADVISORY_KEYS: ${{ vars.OSTY_PINNED_ADVISORY_KEYS }}
+        run: goreleaser release --config packaging/cli/.goreleaser.yaml --snapshot --clean --skip=sign,publish
+      - name: Build, sign and draft the release with GoReleaser
+        if: ${{ steps.plan.outputs.publish == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OSTY_PINNED_ADVISORY_KEYS: ${{ vars.OSTY_PINNED_ADVISORY_KEYS }}
+          GORELEASER_CURRENT_TAG: ${{ steps.plan.outputs.tag }}
+        run: goreleaser release --config packaging/cli/.goreleaser.yaml --clean
+      - name: Check the built artifacts
+        env:
+          OSTY_PINNED_ADVISORY_KEYS: ${{ vars.OSTY_PINNED_ADVISORY_KEYS }}
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error::$*" >&2
+            exit 1
+          }
+          dist=bin/goreleaser
+          version="$(jq -r .version "$dist/metadata.json")"
+          if [ "$PUBLISH" = "true" ]; then
+            [ "$version" = "$RELEASE_SEMVER" ] || fail "GoReleaser built version $version, expected $RELEASE_SEMVER"
+          fi
+          archives="$(jq '[.[] | select(.type == "Archive")] | length' "$dist/artifacts.json")"
+          [ "$archives" -eq 6 ] || fail "expected 6 archives (4 osty, 2 osty-sensor), GoReleaser built $archives"
+          [ -s "$dist/checksums.txt" ] || fail "GoReleaser wrote no checksums.txt"
+          if [ -n "$OSTY_PINNED_ADVISORY_KEYS" ]; then
+            packaging/cli/release.sh verify-dist "$OSTY_PINNED_ADVISORY_KEYS"
+          fi
+          echo "CLI_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Verify the workflow-bound checksums.txt signature
+        if: ${{ steps.plan.outputs.publish == 'true' }}
+        run: |
+          set -euo pipefail
+          bundle=bin/goreleaser/checksums.txt.sigstore.json
+          [ -s "$bundle" ] || { echo "::error::GoReleaser wrote no $bundle" >&2; exit 1; }
+          cosign verify-blob --bundle "$bundle" --certificate-identity "$COSIGN_CERTIFICATE_IDENTITY" --certificate-oidc-issuer "$COSIGN_CERTIFICATE_OIDC_ISSUER" bin/goreleaser/checksums.txt
+          echo "- checksums.txt signed by \`$COSIGN_CERTIFICATE_IDENTITY\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Install from the built artifacts with install.sh
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+          x86_64) arch=amd64 ;;
+          aarch64) arch=arm64 ;;
+          *) echo "::error::unsupported runner architecture $(uname -m)" >&2; exit 1 ;;
+          esac
+          mirror="$RUNNER_TEMP/mirror"
+          rm -rf "$mirror"
+          mkdir -p "$mirror/v$CLI_VERSION"
+          cp bin/goreleaser/checksums.txt "bin/goreleaser/osty_${CLI_VERSION}_linux_${arch}.tar.gz" "$mirror/v$CLI_VERSION/"
+          require=0
+          if [ "$PUBLISH" = "true" ]; then
+            cp bin/goreleaser/checksums.txt.sigstore.json "$mirror/v$CLI_VERSION/"
+            require=1
+          fi
+          installers=(packaging/cli/install.sh)
+          if [ -f ../self/packaging/cli/install.sh ] && ! cmp -s packaging/cli/install.sh ../self/packaging/cli/install.sh; then
+            installers+=(../self/packaging/cli/install.sh)
+          fi
+          for installer in "${installers[@]}"; do
+            target="$RUNNER_TEMP/install-local/$(echo "$installer" | tr '/.' '__')"
+            log="$target.log"
+            mkdir -p "$target"
+            OSTY_VERSION="$CLI_VERSION" OSTY_RELEASE_BASE_URL="file://$mirror" OSTY_INSTALL_DIR="$target" OSTY_REQUIRE_SIGNATURE="$require" bash "$installer" 2>&1 | tee "$log"
+            grep -qF "installed osty $CLI_VERSION " "$log" || { echo "::error::$installer did not install osty $CLI_VERSION" >&2; exit 1; }
+          done
+      - name: Check the draft release assets
+        if: ${{ steps.plan.outputs.publish == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error::$*" >&2
+            exit 1
+          }
+          draft="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)"
+          [ "$draft" = "true" ] || fail "GoReleaser did not leave $RELEASE_TAG as a draft"
+          expected="$( (jq -r '.[] | select(.type == "Archive") | .name' bin/goreleaser/artifacts.json; echo checksums.txt; echo checksums.txt.sigstore.json) | sort)"
+          actual="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort)"
+          [ "$expected" = "$actual" ] || fail "draft assets differ from the build: expected [$expected], got [$actual]"
+          downloaded="$RUNNER_TEMP/draft"
+          rm -rf "$downloaded"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$downloaded" --pattern checksums.txt --pattern checksums.txt.sigstore.json
+          cmp bin/goreleaser/checksums.txt "$downloaded/checksums.txt" || fail "the uploaded checksums.txt differs from the verified build"
+          cmp bin/goreleaser/checksums.txt.sigstore.json "$downloaded/checksums.txt.sigstore.json" || fail "the uploaded signature bundle differs from the verified build"
+      - name: Publish the release
+        if: ${{ steps.plan.outputs.publish == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          echo "- published: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
+      - name: Install the published release with install.sh
+        if: ${{ steps.plan.outputs.publish == 'true' }}
+        run: |
+          set -euo pipefail
+          target="$RUNNER_TEMP/install-live"
+          log="$target.log"
+          mkdir -p "$target"
+          for attempt in 1 2 3 4 5 6; do
+            if OSTY_VERSION="$CLI_VERSION" OSTY_INSTALL_DIR="$target" OSTY_REQUIRE_SIGNATURE=1 bash packaging/cli/install.sh >"$log" 2>&1; then
+              break
+            fi
+            if [ "$attempt" -eq 6 ]; then
+              cat "$log" >&2
+              echo "::error::install.sh could not install the published osty $CLI_VERSION with a verified signature" >&2
+              exit 1
+            fi
+            sleep 10
+          done
+          cat "$log"
+          grep -qF "installed osty $CLI_VERSION " "$log" || { echo "::error::install.sh did not install osty $CLI_VERSION" >&2; exit 1; }
+      - name: Render the Homebrew formula
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cli-release"
+          rm -rf "$out"
+          mkdir -p "$out/Formula"
+          python3 packaging/cli/homebrew/render_formula.py --version "$CLI_VERSION" --checksums bin/goreleaser/checksums.txt --out "$out/Formula/osty.rb"
+          cp bin/goreleaser/checksums.txt bin/goreleaser/metadata.json bin/goreleaser/artifacts.json "$out/"
+          if [ -f bin/goreleaser/checksums.txt.sigstore.json ]; then
+            cp bin/goreleaser/checksums.txt.sigstore.json "$out/"
+          fi
+      - name: Update the Homebrew tap
+        if: ${{ steps.plan.outputs.publish == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.OSTY_HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          formula="$RUNNER_TEMP/cli-release/Formula/osty.rb"
+          if [ "$RELEASE_PRERELEASE" = "true" ]; then
+            echo "- Homebrew: $RELEASE_TAG is a prerelease, so \`$HOMEBREW_TAP_REPOSITORY\` keeps its current formula" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ -z "$GH_TOKEN" ]; then
+            {
+              echo "- Homebrew: \`secrets.OSTY_HOMEBREW_TAP_TOKEN\` is not set, so the formula was not pushed."
+              echo "  Download \`Formula/osty.rb\` from the \`osty-cli-$CLI_VERSION\` artifact of this run and commit it to \`$HOMEBREW_TAP_REPOSITORY\` as \`osty $CLI_VERSION\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          api="repos/$HOMEBREW_TAP_REPOSITORY/contents/Formula/osty.rb"
+          err="$RUNNER_TEMP/tap.err"
+          if current="$(gh api "$api" --jq .sha 2>"$err")"; then
+            echo "updating Formula/osty.rb at blob $current"
+          elif grep -q "HTTP 404" "$err"; then
+            current=""
+          else
+            cat "$err" >&2
+            exit 1
+          fi
+          args=(--method PUT "$api" -f "message=osty $CLI_VERSION" -f "content=$(base64 -w0 "$formula")")
+          if [ -n "$current" ]; then
+            args+=(-f "sha=$current")
+          fi
+          commit="$(gh api "${args[@]}" --jq .commit.html_url)"
+          echo "- Homebrew: $commit" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: osty-cli-${{ env.CLI_VERSION }}
+          path: ${{ runner.temp }}/cli-release/
+          if-no-files-found: error
+          retention-days: ${{ steps.plan.outputs.publish == 'true' && 90 || 7 }}
