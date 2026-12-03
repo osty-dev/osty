@@ -43,6 +43,7 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' || github.repository == 'osty-dev/osty' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    environment: release-cli
     permissions:
       contents: write
       id-token: write
