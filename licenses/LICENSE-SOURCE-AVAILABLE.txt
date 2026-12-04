@@ -3,8 +3,8 @@ Copyright 2026 The Osty Authors
 
 This notice applies to the source-available components of Osty listed in the
 root LICENSE file, including osty-edge and osty-proxy (cmd/osty-edge,
-cmd/osty-proxy, internal/edge/, internal/edgecache/, internal/edgeaudit/,
-deploy/helm/osty-edge/, and analyzers/).
+cmd/osty-proxy, internal/engines/, internal/edge/, deploy/helm/osty-edge/,
+and analyzers/).
 
 These components are source-available. They are not open source.
 

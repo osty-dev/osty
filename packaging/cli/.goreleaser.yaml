@@ -18,8 +18,8 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - -s -w -X github.com/osty-io/osty/internal/buildinfo.version={{ .Version }}
-      - -X github.com/osty-io/osty/internal/xray.PinnedAdvisoryKeys={{ envOrDefault "OSTY_PINNED_ADVISORY_KEYS" "" }}
+      - -s -w -X github.com/osty-io/osty/internal/shared/buildinfo.version={{ .Version }}
+      - -X github.com/osty-io/osty/internal/shared/xray.PinnedAdvisoryKeys={{ envOrDefault "OSTY_PINNED_ADVISORY_KEYS" "" }}
     hooks:
       post:
         - '{{ if .IsSnapshot }}true{{ else }}packaging/cli/release.sh verify-binary "{{ .Path }}" "{{ envOrDefault "OSTY_PINNED_ADVISORY_KEYS" "" }}"{{ end }}'
@@ -39,7 +39,7 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - -s -w -X github.com/osty-io/osty/internal/buildinfo.version={{ .Version }}
+      - -s -w -X github.com/osty-io/osty/internal/shared/buildinfo.version={{ .Version }}
     goos:
       - linux
     goarch:

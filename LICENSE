@@ -27,43 +27,15 @@ This file is machine-checked by tools/licensecheck (mise run check:licenses).
    packaging/cli/           osty-dev/osty release, install.sh and Homebrew
                             packaging
    .osty/policy.yaml        the policy document format and its specification
-                            (the internal/edge/policy enforcement code itself
-                            is source-available under tier 3)
+                            (the internal/engines/policy enforcement code
+                            itself is source-available under tier 3)
    proto/                   wire contract schemas
    gen/go/                  generated Go wire contracts
-   internal/advisory/       read-only advisory records and version matching
-   internal/airgap/         offline air-gap archive export and verification
-   internal/blobstore/
-   internal/buildinfo/
-   internal/commands/       shared command helpers and the osty and
-                            osty-sensor commands, except the per-binary
-                            command packages assigned below
-   internal/compliance/
-   internal/domain/         shared domain types
-   internal/dualcontrol/
-   internal/elfabi/         ELF ABI inspection
-   internal/explain/
-   internal/feasibility/
-   internal/intelbundle/    signed intelligence bundle and verdict override
-                            verification
-   internal/ledger/         offline Evidence Ledger types and chain
-                            verification
-   internal/lineage/cbom/   lineage client packages
-   internal/lineage/commitclass/
-   internal/lineage/githistory/
-   internal/lineage/ownership/
-   internal/lineage/pkgdb/
-   internal/lineage/sbom/
-   internal/lockfile/
-   internal/namespacehash/  namespace keyed-hash protocol
-   internal/pkgversion/
-   internal/platform/
-   internal/protoenum/
-   internal/provenance/
-   internal/sensor/         except the eBPF kernel programs in tier 2
-   internal/spdx/           SPDX license expression normalization
-   internal/strictdecode/
-   internal/xray/
+   internal/shared/         Layer 1 shared zone: pure domain, wire helpers,
+                            offline verification and the osty commands that
+                            link only this zone
+   internal/sensor/         Layer 3 sensor zone, except the eBPF kernel
+                            programs in tier 2
 
 2. Dual MIT or GNU General Public License version 2.0 only
    License text: internal/sensor/ebpf/LICENSE
@@ -78,15 +50,12 @@ This file is machine-checked by tools/licensecheck (mise run check:licenses).
    License text: licenses/LICENSE-SOURCE-AVAILABLE.txt
    SPDX: LicenseRef-Osty-Source-Available
 
-   cmd/osty-edge                osty-edge daemon
-   cmd/osty-proxy               osty-proxy package proxy
-   internal/commands/edgecmd/   osty-edge commands
-   internal/commands/proxycmd/  osty-proxy commands
-   internal/apidiff/            AST exported API diff shared by the analyzers
-   internal/edge/
-   internal/edgecache/
-   internal/edgeaudit/
-   internal/rollback/
+   cmd/osty-edge            osty-edge daemon
+   cmd/osty-proxy           osty-proxy package proxy
+   internal/engines/        Layer 2 engines zone: reusable libraries with no
+                            daemon runtime
+   internal/edge/           Layer 3 edge zone: edge and proxy daemons and the
+                            osty CLI composition package
    deploy/helm/osty-edge/
    analyzers/
 
@@ -94,31 +63,11 @@ This file is machine-checked by tools/licensecheck (mise run check:licenses).
    License text: licenses/LICENSE-PROPRIETARY.txt
    SPDX: LicenseRef-Osty-Proprietary
 
-   cmd/osty-brain                     Plane 1
-   cmd/osty-control                   Control Plane
-   cmd/osty-oidc-issuer               Hosted X-Ray OIDC issuer
-   internal/commands/braincmd/        osty-brain commands
-   internal/commands/controlcmd/      osty-control commands
-   internal/commands/oidcissuercmd/   osty-oidc-issuer commands
-   internal/brain/
-   internal/billing/                  Self-service billing domain and the
-                                      Paddle Merchant of Record adapter
-   internal/controlapi/
-   internal/campaigns/
-   internal/intelsync/
-   internal/rbac/
-   internal/operatorauth/
-   internal/pagetoken/
-   internal/registrypolicy/
-   internal/store/
-   internal/ledgerstore/              PostgreSQL Evidence Ledger persistence
-   internal/airgapstore/              PostgreSQL air-gap import and export
-   internal/edgecontrol/              Control Plane side of the edge link
-   internal/notify/                   Control Plane ChatOps notifications
-   internal/lineage/                  Control Plane lineage store and reconciler,
-                                      except the client packages in tier 1
-   internal/oidcissuer/               Hosted X-Ray OIDC issuer
-   internal/xrayfed/                  Hosted X-Ray cloud federation
+   cmd/osty-brain           Plane 1
+   cmd/osty-control         Control Plane
+   cmd/osty-oidc-issuer     Hosted X-Ray OIDC issuer
+   internal/control/        Layer 3 control zone: Control Plane
+   internal/brain/          Layer 3 brain zone: Plane 1 Global Brain
    web/
    deploy/firecracker/
    deploy/helm/osty-sovereign/
@@ -152,6 +101,8 @@ tier a binary links is added to its license expression.
    osty-control       LicenseRef-Osty-Proprietary
    osty-oidc-issuer   LicenseRef-Osty-Proprietary
 
-The osty CLI links the source-available policy evaluator, edge cache, and
-reachability engine for local osty policy, explain, verify, xray, waiver, and
-airgap import, so its binary is distributed under both licenses.
+The osty CLI links the source-available policy evaluator, edge cache,
+reachability engine, and AI artifact vetting engine from internal/engines/,
+composed by internal/edge/ostycmd, for local osty policy, explain, verify,
+xray, waiver, and airgap import, so its binary is distributed under both
+licenses.

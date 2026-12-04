@@ -17,6 +17,9 @@ osty version
 
 The formula lives in [`osty-dev/homebrew-tap`](https://github.com/osty-dev/homebrew-tap).
 Its `test do` block runs `osty version`.
+It downloads each archive from `https://osty.dev/dl/cli/homebrew/v<version>/osty_<version>_<os>_<arch>.tar.gz`, which redirects with a `302` to the same asset on GitHub Releases and records an anonymous aggregate download count.
+Homebrew still checks the archive against the formula's `sha256`.
+Maintainers can report install counts with `python3 tools/cli_install_stats.py` from the source repository.
 
 ### install.sh
 
@@ -27,8 +30,9 @@ curl -fsSL https://raw.githubusercontent.com/osty-dev/osty/main/packaging/cli/in
 The script downloads `osty_<version>_<os>_<arch>.tar.gz` and `checksums.txt` from the release, checks the archive's SHA-256 with `sha256sum` or `shasum -a 256`, and only then extracts and installs `osty` with mode `0755`.
 A checksum mismatch stops the script before anything is extracted.
 When a working `cosign` is on `PATH`, the script also downloads `checksums.txt.sigstore.json` and runs `cosign verify-blob` on `checksums.txt` before it trusts any checksum.
-The signature must come from a workflow in `github.com/osty-dev/osty` running on the `v<version>` tag, issued by `https://token.actions.githubusercontent.com`, and a rejected signature stops the script before anything is extracted.
-Set `OSTY_REQUIRE_SIGNATURE=1` to fail closed when `cosign` is missing or the release has no signature bundle.
+The signature must come from `.github/workflows/release-cli.yml` in `github.com/osty-dev/osty` running on the `v<version>` tag, issued by `https://token.actions.githubusercontent.com`, and a rejected signature stops the script before anything is extracted.
+For releases `v0.1.0` and newer, a missing signature bundle fails closed whenever `cosign` is on `PATH` unless `OSTY_ALLOW_UNSIGNED=1` is set.
+Set `OSTY_REQUIRE_SIGNATURE=1` to fail closed when `cosign` is missing or the release has no signature bundle; it always overrides `OSTY_ALLOW_UNSIGNED`.
 
 | Variable or flag | Default | Effect |
 | --- | --- | --- |
@@ -36,6 +40,7 @@ Set `OSTY_REQUIRE_SIGNATURE=1` to fail closed when `cosign` is missing or the re
 | `OSTY_INSTALL_DIR` | `$HOME/.local/bin` | Directory that receives the `osty` binary. |
 | `OSTY_RELEASE_BASE_URL` | `https://github.com/osty-dev/osty/releases/download` | Download base, for a mirror or an internal artifact store. |
 | `OSTY_REQUIRE_SIGNATURE` | `0` | `1` refuses to install unless `cosign` verifies the Sigstore signature on `checksums.txt`. |
+| `OSTY_ALLOW_UNSIGNED` | `0` | `1` allows a missing signature bundle on `v0.1.0+` when `cosign` is on `PATH` and `OSTY_REQUIRE_SIGNATURE` is `0` (unsafe; never overrides `OSTY_REQUIRE_SIGNATURE=1`). |
 | `OSTY_CHECKSUMS_BUNDLE_URL` | `<release>/checksums.txt.sigstore.json` | Sigstore bundle for `checksums.txt`, for a mirror that stores it elsewhere. |
 | `--dry-run` | off | Print the URLs and target path, then exit without downloading. |
 
@@ -82,6 +87,7 @@ osty version
 osty policy validate .osty/policy.yaml
 osty airgap import --archive osty-intel.tar.gz --brain-public-key brain.pub.pem --cache edge-cache.sqlite --json
 osty verify --lockfile package-lock.json --cache edge-cache.sqlite --policy .osty/policy.yaml --json
+osty verify --ai-artifact model.safetensors --json
 osty explain --package npm:left-pad@1.3.0 --cache edge-cache.sqlite --json
 osty stamp keygen --private-key stamp.pem --public-key stamp.pub.pem
 osty stamp --artifact-digest sha256:<digest> --signing-key stamp.pem --out provenance.json
@@ -90,6 +96,7 @@ osty stamp verify --attestation provenance.json --public-key stamp.pub.pem --art
 
 Every command exits 0 on success, 1 when a check fails or a dependency is held or blocked, and 2 on a usage error.
 `osty verify` reads `package-lock.json`, `go.sum`, `go.mod`, `requirements.txt` and `uv.lock`.
+`osty verify --ai-artifact` vets a pickle, PyTorch, safetensors, GGUF or ONNX model file or an MCP server package offline, and it passes only a `CLEAN` verdict, so an incomplete inspection blocks.
 `OSTY_EDGE_CACHE` and `OSTY_POLICY_PATH` set the defaults for `--cache` and `--policy`, and `OSTY_SIGNING_KEY` sets the default for `osty stamp --signing-key`.
 
 The full reference is at <https://osty.dev/docs/cli> and the policy schema is at <https://osty.dev/docs/policy>.
@@ -101,7 +108,7 @@ Osty licenses each component separately, and the `LICENSE` file in each archive 
 
 | Artifact | SPDX license expression | Why |
 | --- | --- | --- |
-| `osty` binary | `Apache-2.0 AND LicenseRef-Osty-Source-Available` | `cmd/osty` is Apache 2.0, and it links the source-available policy evaluator, edge cache and reachability engine for `osty policy`, `explain`, `verify`, `xray`, `waiver` and `airgap import`. |
+| `osty` binary | `Apache-2.0 AND LicenseRef-Osty-Source-Available` | `cmd/osty` is Apache 2.0, and it links the source-available policy evaluator, edge cache, reachability engine and AI artifact vetting engine for `osty policy`, `explain`, `verify`, `xray`, `waiver` and `airgap import`. |
 | `osty-sensor` binary | `Apache-2.0` | Its packages are Apache 2.0, and its embedded eBPF programs are `MIT OR GPL-2.0-only`, which the Apache 2.0 distribution absorbs. |
 | `packaging/cli/` (this directory: `install.sh`, `.goreleaser.yaml`, the Homebrew template) | `Apache-2.0` | Tier 1 of `LICENSE`. |
 
@@ -149,7 +156,7 @@ A published tag is never replaced; fix forward with a new tag.
 `workflow_dispatch` defaults to `dry_run: true`, which builds a GoReleaser snapshot with `--skip=sign,publish`, needs no OIDC token and never touches a release.
 Pass `tag: v0.1.1` to rehearse a tag build, or dispatch from a tag ref with `dry_run: false` to publish it.
 
-`OSTY_PINNED_ADVISORY_KEYS` is passed to the `osty` build as `-X github.com/osty-io/osty/internal/xray.PinnedAdvisoryKeys=<keys>`, so the released `osty xray` trusts `https://feeds.osty.dev/advisories/v1/latest.json` with no flags.
+`OSTY_PINNED_ADVISORY_KEYS` is passed to the `osty` build as `-X github.com/osty-io/osty/internal/shared/xray.PinnedAdvisoryKeys=<keys>`, so the released `osty xray` trusts `https://feeds.osty.dev/advisories/v1/latest.json` with no flags.
 The guard holds even when GoReleaser runs directly: every non-snapshot run first runs `release.sh check-keys`, and every built `osty` binary must pass `release.sh verify-binary` before anything is archived or published.
 Snapshot builds (`goreleaser release --snapshot`) skip both checks and stay development builds.
 

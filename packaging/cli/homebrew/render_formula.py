@@ -7,7 +7,8 @@ import sys
 TEMPLATE = pathlib.Path(__file__).resolve().parent / "osty.rb.tmpl"
 PLATFORMS = (("darwin", "arm64"), ("darwin", "amd64"), ("linux", "arm64"), ("linux", "amd64"))
 PLACEHOLDER = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
-VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$")
+VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$")
+VERSION_MAX_LENGTH = 64
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -36,7 +37,7 @@ def parse_checksums(text: str) -> dict[str, str]:
 
 def render(template: str, version: str, checksums: str) -> str:
     version = version.removeprefix("v")
-    if not VERSION.match(version):
+    if len(version) > VERSION_MAX_LENGTH or not VERSION.fullmatch(version):
         raise RenderError(f"version must look like 0.1.0, got {version!r}")
     sums = parse_checksums(checksums)
     values = {"VERSION": version}
