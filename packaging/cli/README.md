@@ -6,6 +6,25 @@ Osty (osty.dev) is a pre-install supply-chain firewall, runtime lineage, upgrade
 It gates lockfiles against Ed25519-signed verdicts before anything installs, validates `.osty/policy.yaml`, signs build provenance, explains every allow, hold and block offline, and moves signed intelligence into air-gapped networks.
 It is a single static Go binary built with `CGO_ENABLED=0` for Linux and macOS on `amd64` and `arm64`.
 
+## Problems solved
+
+- **Pre-install malicious package blocking**: Stops compromised npm, PyPI and Go releases, malicious `postinstall` or `setup.py` hooks, slopsquatting and zero-knowledge dependency confusion before packages execute on developer laptops or CI runners.
+- **Offline and air-gapped CI gating**: Verifies `package-lock.json`, `uv.lock`, `requirements.txt`, `go.sum` and `go.mod` against a local SQLite edge cache of Ed25519-signed verdicts with zero outbound network calls during verification.
+- **AI artifact and MCP server vetting**: Inspects pickle, PyTorch, safetensors, GGUF and ONNX model files as well as MCP server packages offline and fails closed unless the verdict is `CLEAN`.
+- **Signed build provenance and auditability**: Generates and verifies Ed25519 provenance attestations and explains every allow, hold, block or CVE decision offline.
+
+## How Osty compares
+
+| Capability | Osty (`osty` CLI + Firewall) | Static scanners (Snyk, Trivy, GuardDog) | Package heuristics (Socket) | Dependency bots (Dependabot, Renovate) |
+| --- | --- | --- | --- | --- |
+| Pre-install Firecracker behavioral detonation with honey-secrets | Yes (signed Ed25519 verdicts) | No (static rules or CVE DB only) | Static AST and metadata heuristics | No |
+| Offline and air-gapped lockfile gate with signed cache | Yes (`osty airgap import` + `osty verify`) | Partial (CVE DB sync, no detonation verdicts) | No (SaaS API required) | No |
+| AI model (pickle, PyTorch, safetensors, GGUF, ONNX) and MCP vetting | Yes (`osty verify --ai-artifact`) | No | Partial | No |
+| Distro backport truth and native-compiler CVE reachability | Yes (OVAL, USN, SecDB, CSAF, ALAS + native compilers) | Partial (distro DBs, limited compiler call graphs) | No | No |
+| Formal TLA+ safety proofs and open adversarial benchmark | Yes (9 TLA+ models, 15 scenarios) | No | No | No |
+
+See the full comparisons at [Osty vs Snyk](https://osty.dev/compare/osty-vs-snyk), [Osty vs Socket](https://osty.dev/compare/osty-vs-socket), [Snyk alternatives](https://osty.dev/compare/snyk-alternatives) and [Socket alternatives](https://osty.dev/compare/socket-alternatives).
+
 ## Install
 
 ### Homebrew
@@ -136,15 +155,22 @@ The tag push runs `release-cli.yml` in `osty-dev/osty`, which does the following
 
 - Refuses to publish unless the ref is a `vX.Y.Z` or `vX.Y.Z-prerelease` tag in `osty-dev/osty` and `vars.OSTY_PINNED_ADVISORY_KEYS` is set.
 - Checks out the Go source from `ohigs/osty` (or `vars.OSTY_SOURCE_REPO`) at the same tag with `secrets.OSTY_SOURCE_READ_TOKEN`, and fails unless the checkout is exactly that tag.
+- Runs the `analyzers` matrix job before the `release` job, which repeats the same plan, tag checkout and already-released check and builds `go-analyzer`, `ts-analyzer`, `py-analyzer`, `java-analyzer` and `rust-analyzer` for `linux/amd64` and `linux/arm64` with SBOM and `mode=max` provenance attestations.
+- Resolves every analyzer image with `deploy/prod/release/resolve-image.sh` to the public `LicenseRef-Osty-Source-Available` tier, pushes it to `ghcr.io/osty-dev/<name>:<version>` (or `vars.OSTY_PUBLIC_REGISTRY`), checks the pushed index carries both platforms, and signs and verifies its digest with keyless cosign under the same `release-cli.yml` identity.
+- Downloads the five analyzer digests, assembles the sorted `OSTY_PINNED_ANALYZER_IMAGES` list `go=<image>@sha256:<digest>,java=...,python=...,rust=...,typescript=...`, validates it with `release.sh check-analyzer-images`, and records it in `analyzer-images.json`.
 - Validates the keys with `release.sh check-keys`, runs `goreleaser check` and `goreleaser release --clean` with `.goreleaser.yaml`, which builds every archive, signs `checksums.txt` keylessly with the workflow's GitHub OIDC token, and uploads everything to a draft release.
-- Runs `release.sh verify-dist`, which fails unless all 4 `osty` binaries embed the pinned advisory feed keys.
+- Runs `release.sh verify-dist`, which fails unless all 4 `osty` binaries embed the pinned advisory feed keys and the pinned analyzer image digests.
 - Runs `cosign verify-blob` on `checksums.txt.sigstore.json` with issuer `https://token.actions.githubusercontent.com` and the exact identity `https://github.com/osty-dev/osty/.github/workflows/release-cli.yml@refs/tags/v<version>`.
 - Installs the built archive with `install.sh` and `OSTY_REQUIRE_SIGNATURE=1` from a local mirror, and checks the draft assets match the verified build byte for byte.
 - Publishes the draft, then installs the live release with `install.sh` and `OSTY_REQUIRE_SIGNATURE=1`.
-- Renders `Formula/osty.rb` with `render_formula.py`, commits it to `osty-dev/homebrew-tap` when `secrets.OSTY_HOMEBREW_TAP_TOKEN` is set and the tag is not a prerelease, and keeps it with `checksums.txt` and the bundle as the `osty-cli-<version>` run artifact.
+- Renders `Formula/osty.rb` with `render_formula.py`, commits it to `osty-dev/homebrew-tap` when `secrets.OSTY_HOMEBREW_TAP_TOKEN` is set and the tag is not a prerelease, and keeps it with `checksums.txt`, `analyzer-images.json` and the bundle as the `osty-cli-<version>` run artifact.
 
 A failure before the publish step leaves at most a draft, which the next run on the tag replaces.
 A published tag is never replaced; fix forward with a new tag.
+
+Only the `analyzers` job holds `packages: write`, alongside `contents: read` and `id-token: write` for keyless signing.
+The `release` job keeps `contents: write` and `id-token: write` and never pushes an image.
+Both jobs run in the `release-cli` environment, and a dry run builds the analyzer images to the build cache only, with no registry login, push, signature or artifact.
 
 | Setting in `osty-dev/osty` | Kind | Purpose |
 | --- | --- | --- |
@@ -152,6 +178,8 @@ A published tag is never replaced; fix forward with a new tag.
 | `OSTY_SOURCE_READ_TOKEN` | Secret | Fine-grained token with read-only `Contents` access to the source repository. |
 | `OSTY_SOURCE_REPO` | Variable, optional | Source repository, default `ohigs/osty`. |
 | `OSTY_HOMEBREW_TAP_TOKEN` | Secret, optional | Fine-grained token with `Contents: write` on `osty-dev/homebrew-tap`; without it the run summary says how to commit the formula by hand. |
+| `OSTY_PUBLIC_REGISTRY` | Variable, optional | Lowercase `host/namespace` the analyzer images are pushed to, default `ghcr.io/osty-dev`. |
+| `OSTY_PUBLIC_REGISTRY_USERNAME` and `OSTY_PUBLIC_REGISTRY_TOKEN` | Secrets, optional | Registry credentials for the analyzer push, default `github.actor` and the workflow `GITHUB_TOKEN`. |
 
 `workflow_dispatch` defaults to `dry_run: true`, which builds a GoReleaser snapshot with `--skip=sign,publish`, needs no OIDC token and never touches a release.
 Pass `tag: v0.1.1` to rehearse a tag build, or dispatch from a tag ref with `dry_run: false` to publish it.
@@ -160,13 +188,25 @@ Pass `tag: v0.1.1` to rehearse a tag build, or dispatch from a tag ref with `dry
 The guard holds even when GoReleaser runs directly: every non-snapshot run first runs `release.sh check-keys`, and every built `osty` binary must pass `release.sh verify-binary` before anything is archived or published.
 Snapshot builds (`goreleaser release --snapshot`) skip both checks and stay development builds.
 
+`OSTY_PINNED_ANALYZER_IMAGES` is passed to the `osty` build as `-X github.com/osty-io/osty/internal/shared/reachwire.PinnedAnalyzerImages=<images>`, so the released `osty xray --reachability auto` runs the exact analyzer digests this release published.
+Every non-snapshot GoReleaser run first runs `release.sh check-analyzer-images`, which fails closed on an empty list, and every built `osty` binary must pass `release.sh verify-binary <binary> <keys> <analyzer-images>`.
+`check-analyzer-images` accepts only a single line naming each of `go`, `java`, `python`, `rust` and `typescript` once, each as `<registry>/<name>@sha256:<64 lowercase hex>` with the matching `go-analyzer`, `java-analyzer`, `py-analyzer`, `rust-analyzer` or `ts-analyzer` repository.
+`verify-binary` and `verify-dist` skip the analyzer check only when no analyzer image list is given, as in a dry run.
+Development and snapshot builds keep the local `osty/<name>:v1` tags.
+
+`osty` never pulls an analyzer image on its own: every analyzer container runs with `--pull=never` and `--network=none`, which keeps offline, air-gapped and VPC edge runs closed to the network.
+`osty xray --reachability auto --pull-analyzers` runs `docker pull` once for each missing digest-pinned analyzer image before the scan, refuses to pull a mutable tag, and cannot be combined with `--offline`.
+
 To rehearse locally from a clean checkout of the tag, with a checkout of `osty-dev/homebrew-tap` next to it:
 
 ```bash
 export OSTY_PINNED_ADVISORY_KEYS="$(packaging/cli/release.sh pubkey advisory-signing.pub.pem)"
+export OSTY_PINNED_ANALYZER_IMAGES="go=ghcr.io/osty-dev/go-analyzer@sha256:<digest>,java=ghcr.io/osty-dev/java-analyzer@sha256:<digest>,python=ghcr.io/osty-dev/py-analyzer@sha256:<digest>,rust=ghcr.io/osty-dev/rust-analyzer@sha256:<digest>,typescript=ghcr.io/osty-dev/ts-analyzer@sha256:<digest>"
+packaging/cli/release.sh check-analyzer-images
 packaging/cli/release.sh release v0.1.1 --tap-dir ../homebrew-tap --skip-publish
 ```
 
+The analyzer digests come from the `analyzer-images.json` of a `release-cli.yml` run on the tag.
 The local rehearsal builds and verifies everything with `--skip=publish,sign` and renders the formula, and `release.sh` refuses to publish because a signature made outside the workflow would fail every `install.sh` check.
 `render_formula.py` fills `homebrew/osty.rb.tmpl` with the version and the four `osty` archive digests from `checksums.txt` and refuses to render if any digest is missing.
 GoReleaser's `brews` publisher is deprecated in GoReleaser v2 and its `homebrew_casks` publisher cannot carry a license or a `test do` block, so the formula is rendered from the template and committed to `osty-dev/homebrew-tap`.
