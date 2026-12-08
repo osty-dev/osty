@@ -1,0 +1,43 @@
+image: atlassian/default-image:4
+
+definitions:
+  services:
+    docker:
+      memory: 3072
+
+pipelines:
+  default:
+    - step:
+        name: Osty X-Ray
+        size: 2x
+        caches:
+          - node
+          - pip
+          - docker
+        services:
+          - docker
+        script:
+          - export OSTY_VERSION="${OSTY_VERSION:-latest}" OSTY_INSTALL_DIR=/usr/local/bin TMPDIR="$BITBUCKET_CLONE_DIR/.osty-build/tmp" OSTY_REPORT=/tmp/osty-xray.json
+          - mkdir -p "$TMPDIR"
+          - curl -fsSL https://raw.githubusercontent.com/osty-dev/osty/main/packaging/cli/install.sh | bash
+          - |
+            set -eu
+            set -- --reachability auto --pull-analyzers --format json --out "$OSTY_REPORT"
+            if [ -f package-lock.json ]; then
+              npm ci --ignore-scripts --no-audit --no-fund
+              set -- "$@" --dependency-cache npm=node_modules
+            fi
+            if [ -f requirements.txt ]; then
+              python3 -m venv .venv
+              .venv/bin/pip install --quiet --only-binary=:all: --no-deps -r requirements.txt
+              set -- "$@" --dependency-cache pypi=.venv
+            fi
+            if [ -f Cargo.lock ] && command -v cargo >/dev/null; then
+              cargo vendor --locked vendor > /dev/null
+              set -- "$@" --dependency-cache cargo=vendor
+            fi
+            osty xray "$@"
+          - cp "$OSTY_REPORT" osty-xray.json
+          - osty bitbucket publish-insights --report "$OSTY_REPORT" --pipelines-proxy
+        artifacts:
+          - osty-xray.json

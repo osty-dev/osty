@@ -38,8 +38,277 @@ env:
   RELEASE_SIGNING_OIDC_ISSUER: https://token.actions.githubusercontent.com
 
 jobs:
+  analyzers:
+    name: analyzer image ${{ matrix.analyzer.name }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.repository == 'osty-dev/osty' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    environment: release-cli
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        analyzer:
+          - { language: go, name: go-analyzer, file: analyzers/go-analyzer/Dockerfile }
+          - { language: typescript, name: ts-analyzer, file: analyzers/ts-analyzer/Dockerfile }
+          - { language: python, name: py-analyzer, file: analyzers/py-analyzer/Dockerfile }
+          - { language: java, name: java-analyzer, file: analyzers/java-analyzer/Dockerfile }
+          - { language: rust, name: rust-analyzer, file: analyzers/rust-analyzer/Dockerfile }
+    env:
+      PUBLIC_REGISTRY: ${{ vars.OSTY_PUBLIC_REGISTRY || 'ghcr.io/osty-dev' }}
+      ANALYZER_LANGUAGE: ${{ matrix.analyzer.language }}
+      ANALYZER_NAME: ${{ matrix.analyzer.name }}
+      ANALYZER_FILE: ${{ matrix.analyzer.file }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: self
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Plan the release
+        id: plan
+        working-directory: self
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          SOURCE_REPOSITORY_OVERRIDE: ${{ vars.OSTY_SOURCE_REPO }}
+          SOURCE_READ_TOKEN_PRESENT: ${{ secrets.OSTY_SOURCE_READ_TOKEN != '' }}
+          PINNED_ADVISORY_KEYS: ${{ vars.OSTY_PINNED_ADVISORY_KEYS }}
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error::$*" >&2
+            exit 1
+          }
+          tag_pattern='^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$'
+          repository_pattern='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+          publish=true
+          if [ "$DRY_RUN" = "true" ]; then
+            publish=false
+          fi
+          tag=""
+          if [ "$publish" = "true" ]; then
+            if [ "$GITHUB_REF_TYPE" != "tag" ] || ! [[ "$GITHUB_REF_NAME" =~ $tag_pattern ]]; then
+              fail "publishing requires a v<major>.<minor>.<patch> tag ref, got $GITHUB_REF; push the tag or dispatch from it, or keep dry_run"
+            fi
+            if [ -n "$INPUT_TAG" ] && [ "$INPUT_TAG" != "$GITHUB_REF_NAME" ]; then
+              fail "the tag input $INPUT_TAG does not match the dispatched tag ref $GITHUB_REF_NAME"
+            fi
+            [ "$GITHUB_REPOSITORY" = "$CLI_RELEASE_REPOSITORY" ] || fail "CLI releases publish only from $CLI_RELEASE_REPOSITORY, because install.sh only trusts its workflows; this run is in $GITHUB_REPOSITORY"
+            [ -n "$PINNED_ADVISORY_KEYS" ] || fail "vars.OSTY_PINNED_ADVISORY_KEYS must hold the production advisory feed keys before publishing (packaging/cli/release.sh pubkey <pem>)"
+            tag="$GITHUB_REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            [[ "$INPUT_TAG" =~ $tag_pattern ]] || fail "the tag input must look like v0.1.1, got $INPUT_TAG"
+            tag="$INPUT_TAG"
+          elif [ "$GITHUB_REF_TYPE" = "tag" ] && [[ "$GITHUB_REF_NAME" =~ $tag_pattern ]]; then
+            tag="$GITHUB_REF_NAME"
+          fi
+          if [ -n "$SOURCE_REPOSITORY_OVERRIDE" ] && [ "$SOURCE_REPOSITORY_OVERRIDE" != "$GITHUB_REPOSITORY" ]; then
+            source_repository="$SOURCE_REPOSITORY_OVERRIDE"
+          elif [ -d cmd/osty ]; then
+            source_repository="$GITHUB_REPOSITORY"
+          elif [ "$GITHUB_REPOSITORY" = "$CLI_RELEASE_REPOSITORY" ]; then
+            source_repository="$DEFAULT_SOURCE_REPOSITORY"
+          else
+            fail "$GITHUB_REPOSITORY has no cmd/osty; set vars.OSTY_SOURCE_REPO to the repository that holds the Go source"
+          fi
+          [[ "$source_repository" =~ $repository_pattern ]] || fail "OSTY_SOURCE_REPO must look like owner/name, got $source_repository"
+          external=false
+          if [ "$source_repository" != "$GITHUB_REPOSITORY" ]; then
+            external=true
+            [ "$SOURCE_READ_TOKEN_PRESENT" = "true" ] || fail "secrets.OSTY_SOURCE_READ_TOKEN must be a read-only token for $source_repository; the CLI source lives there and the checkout refuses to fall back to any other source"
+          fi
+          if [ -n "$tag" ]; then
+            source_ref="refs/tags/$tag"
+          elif [ "$external" = "true" ]; then
+            source_ref="refs/heads/main"
+          else
+            source_ref="$GITHUB_SHA"
+          fi
+          semver="${tag#v}"
+          prerelease=false
+          if [[ "$semver" == *-* ]]; then
+            prerelease=true
+          fi
+          {
+            echo "publish=$publish"
+            echo "tag=$tag"
+            echo "semver=$semver"
+            echo "prerelease=$prerelease"
+            echo "source_repository=$source_repository"
+            echo "source_ref=$source_ref"
+            echo "external=$external"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "PUBLISH=$publish"
+            echo "RELEASE_TAG=$tag"
+            echo "RELEASE_SEMVER=$semver"
+            echo "RELEASE_PRERELEASE=$prerelease"
+          } >> "$GITHUB_ENV"
+          {
+            echo "### osty CLI release plan"
+            echo ""
+            echo "- tag: \`${tag:-none}\`"
+            echo "- publish: \`$publish\`"
+            echo "- prerelease: \`$prerelease\`"
+            echo "- source: \`$source_repository@$source_ref\`"
+            echo "- signing identity: \`$RELEASE_SIGNING_IDENTITY\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ steps.plan.outputs.source_repository }}
+          ref: ${{ steps.plan.outputs.source_ref }}
+          token: ${{ steps.plan.outputs.external == 'true' && secrets.OSTY_SOURCE_READ_TOKEN || github.token }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pin the source to the release tag
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error::$*" >&2
+            exit 1
+          }
+          [ -d cmd/osty ] && [ -d cmd/osty-sensor ] || fail "the source checkout has no cmd/osty or cmd/osty-sensor"
+          head="$(git rev-parse HEAD)"
+          if [ -n "$RELEASE_TAG" ]; then
+            tagged="$(git rev-parse -q --verify "refs/tags/$RELEASE_TAG^{commit}")" || fail "the source repository has no tag $RELEASE_TAG"
+            [ "$head" = "$tagged" ] || fail "source tag $RELEASE_TAG points at $tagged but the checkout is $head"
+          elif [ "$PUBLISH" = "true" ]; then
+            fail "a publish run must build a tagged source"
+          fi
+          [ -z "$(git status --porcelain)" ] || fail "the source checkout is not clean"
+          echo "- source commit: \`$head\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Record the source revision
+        id: source
+        run: |
+          set -euo pipefail
+          {
+            echo "revision=$(git rev-parse HEAD)"
+            echo "created=$(git log -1 --format=%cI)"
+          } >> "$GITHUB_OUTPUT"
+      - name: Resolve the license tier and destination
+        id: resolve
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error::$*" >&2
+            exit 1
+          }
+          registry_pattern='^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+$'
+          [[ "${PUBLIC_REGISTRY%/}" =~ $registry_pattern ]] || fail "OSTY_PUBLIC_REGISTRY '$PUBLIC_REGISTRY' must be a lowercase host/namespace"
+          resolved="$(deploy/prod/release/resolve-image.sh analyzer "$ANALYZER_NAME" public "$ANALYZER_FILE")"
+          license="$(sed -n 's/^license=//p' <<<"$resolved")"
+          [ "$license" = "LicenseRef-Osty-Source-Available" ] || fail "$ANALYZER_NAME resolved to license '$license'; published analyzer images must be LicenseRef-Osty-Source-Available"
+          echo "$resolved" | tee -a "$GITHUB_OUTPUT"
+      - name: Refuse a tag that is already released
+        if: ${{ steps.plan.outputs.publish == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          err="$RUNNER_TEMP/release-view.err"
+          if draft="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>"$err")"; then
+            if [ "$draft" != "true" ]; then
+              echo "::error::$GITHUB_REPOSITORY already has a published $RELEASE_TAG release; published releases are never replaced, so cut a new tag" >&2
+              exit 1
+            fi
+            echo "::notice::replacing the existing $RELEASE_TAG draft"
+          elif grep -q "release not found" "$err"; then
+            echo "no $RELEASE_TAG release exists yet"
+          else
+            cat "$err" >&2
+            exit 1
+          fi
+      - name: Log in to the public registry
+        if: ${{ steps.plan.outputs.publish == 'true' }}
+        env:
+          REGISTRY_USERNAME: ${{ secrets.OSTY_PUBLIC_REGISTRY_USERNAME || github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.OSTY_PUBLIC_REGISTRY_TOKEN || secrets.GITHUB_TOKEN }}
+        run: deploy/prod/release/registry-login.sh "$PUBLIC_REGISTRY"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: Build ${{ matrix.analyzer.name }} for linux/amd64 and linux/arm64
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: source
+          file: source/${{ matrix.analyzer.file }}
+          platforms: linux/amd64,linux/arm64
+          push: ${{ steps.plan.outputs.publish == 'true' }}
+          outputs: ${{ steps.plan.outputs.publish != 'true' && 'type=cacheonly' || '' }}
+          tags: ${{ steps.plan.outputs.publish == 'true' && format('{0}:{1}', steps.resolve.outputs.reference, steps.plan.outputs.semver) || '' }}
+          labels: |
+            org.opencontainers.image.title=${{ matrix.analyzer.name }}
+            org.opencontainers.image.licenses=${{ steps.resolve.outputs.license }}
+            org.opencontainers.image.version=${{ steps.plan.outputs.tag }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.revision }}
+            org.opencontainers.image.created=${{ steps.source.outputs.created }}
+          annotations: |
+            index:org.opencontainers.image.title=${{ matrix.analyzer.name }}
+            index:org.opencontainers.image.licenses=${{ steps.resolve.outputs.license }}
+            index:org.opencontainers.image.version=${{ steps.plan.outputs.tag }}
+            index:org.opencontainers.image.revision=${{ steps.source.outputs.revision }}
+          provenance: mode=max
+          sbom: true
+          no-cache: true
+          pull: true
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        if: ${{ steps.plan.outputs.publish == 'true' }}
+      - name: Sign and verify the analyzer image with keyless cosign
+        if: ${{ steps.plan.outputs.publish == 'true' }}
+        env:
+          REFERENCE: ${{ steps.resolve.outputs.reference }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error::$*" >&2
+            exit 1
+          }
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "buildx returned no digest for $REFERENCE"
+          platforms="$(docker buildx imagetools inspect --raw "$REFERENCE@$DIGEST" | jq -r '[.manifests[] | select(.platform.os != "unknown") | .platform.os + "/" + .platform.architecture] | sort | join(",")')"
+          [ "$platforms" = "linux/amd64,linux/arm64" ] || fail "$REFERENCE@$DIGEST is not a linux/amd64 and linux/arm64 image index, got [$platforms]"
+          cosign sign --yes "$REFERENCE@$DIGEST"
+          cosign verify --certificate-identity "$RELEASE_SIGNING_IDENTITY" --certificate-oidc-issuer "$RELEASE_SIGNING_OIDC_ISSUER" "$REFERENCE@$DIGEST" >/dev/null
+          echo "- \`$ANALYZER_LANGUAGE\`: \`$REFERENCE@$DIGEST\` signed by \`$RELEASE_SIGNING_IDENTITY\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Record the analyzer image
+        if: ${{ steps.plan.outputs.publish == 'true' }}
+        env:
+          REFERENCE: ${{ steps.resolve.outputs.reference }}
+          LICENSE_EXPRESSION: ${{ steps.resolve.outputs.license }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SEMVER: ${{ steps.plan.outputs.semver }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/analyzer-image"
+          mkdir -p "$out"
+          jq -n \
+            --arg language "$ANALYZER_LANGUAGE" \
+            --arg name "$ANALYZER_NAME" \
+            --arg reference "$REFERENCE" \
+            --arg tag "$SEMVER" \
+            --arg digest "$DIGEST" \
+            --arg license "$LICENSE_EXPRESSION" \
+            '{language: $language, name: $name, reference: $reference, tag: $tag, digest: $digest, license: $license}' \
+            > "$out/analyzer-$ANALYZER_LANGUAGE.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ steps.plan.outputs.publish == 'true' }}
+        with:
+          name: analyzer-image-${{ matrix.analyzer.language }}
+          path: ${{ runner.temp }}/analyzer-image/
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: osty CLI release
+    needs: [analyzers]
     if: ${{ github.event_name == 'workflow_dispatch' || github.repository == 'osty-dev/osty' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -214,6 +483,35 @@ jobs:
             cat "$err" >&2
             exit 1
           fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: ${{ steps.plan.outputs.publish == 'true' }}
+        with:
+          pattern: analyzer-image-*
+          path: ${{ runner.temp }}/analyzer-images
+          merge-multiple: true
+      - name: Pin the published analyzer images
+        if: ${{ steps.plan.outputs.publish == 'true' }}
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error::$*" >&2
+            exit 1
+          }
+          records="$RUNNER_TEMP/analyzer-images"
+          count="$(find "$records" -name 'analyzer-*.json' | wc -l)"
+          [ "$count" -eq 5 ] || fail "expected 5 analyzer image records, found $count"
+          jq -e -s --arg tag "$RELEASE_SEMVER" 'map(.tag == $tag and .license == "LicenseRef-Osty-Source-Available" and (.digest | test("^sha256:[0-9a-f]{64}$"))) | all' "$records"/analyzer-*.json >/dev/null || fail "every analyzer image record must carry tag $RELEASE_SEMVER, a sha256 digest and LicenseRef-Osty-Source-Available"
+          images="$(jq -s -r 'sort_by(.language) | map(.language + "=" + .reference + "@" + .digest) | join(",")' "$records"/analyzer-*.json)"
+          packaging/cli/release.sh check-analyzer-images "$images"
+          jq -s \
+            --arg version "$RELEASE_TAG" \
+            --arg pinned "$images" \
+            --arg identity "$RELEASE_SIGNING_IDENTITY" \
+            --arg issuer "$RELEASE_SIGNING_OIDC_ISSUER" \
+            '{schema: "osty.cli.analyzer-images.v1", version: $version, pinned: $pinned, signing: {mode: "cosign-keyless", certificate_identity: $identity, certificate_oidc_issuer: $issuer}, images: sort_by(.language)}' \
+            "$records"/analyzer-*.json > "$RUNNER_TEMP/analyzer-images.json"
+          echo "OSTY_PINNED_ANALYZER_IMAGES=$images" >> "$GITHUB_ENV"
+          echo "- analyzer images: \`$images\`" >> "$GITHUB_STEP_SUMMARY"
       - name: Check the GoReleaser config
         run: goreleaser check --config packaging/cli/.goreleaser.yaml
       - name: Rehearse the release with a GoReleaser snapshot
@@ -245,8 +543,11 @@ jobs:
           archives="$(jq '[.[] | select(.type == "Archive")] | length' "$dist/artifacts.json")"
           [ "$archives" -eq 6 ] || fail "expected 6 archives (4 osty, 2 osty-sensor), GoReleaser built $archives"
           [ -s "$dist/checksums.txt" ] || fail "GoReleaser wrote no checksums.txt"
+          if [ "$PUBLISH" = "true" ] && [ -z "${OSTY_PINNED_ANALYZER_IMAGES:-}" ]; then
+            fail "a published osty must pin the analyzer image digests in OSTY_PINNED_ANALYZER_IMAGES"
+          fi
           if [ -n "$OSTY_PINNED_ADVISORY_KEYS" ]; then
-            packaging/cli/release.sh verify-dist "$OSTY_PINNED_ADVISORY_KEYS"
+            packaging/cli/release.sh verify-dist "$OSTY_PINNED_ADVISORY_KEYS" "${OSTY_PINNED_ANALYZER_IMAGES:-}"
           fi
           echo "CLI_VERSION=$version" >> "$GITHUB_ENV"
       - name: Verify the workflow-bound checksums.txt signature
@@ -343,6 +644,12 @@ jobs:
           cp bin/goreleaser/checksums.txt bin/goreleaser/metadata.json bin/goreleaser/artifacts.json "$out/"
           if [ -f bin/goreleaser/checksums.txt.sigstore.json ]; then
             cp bin/goreleaser/checksums.txt.sigstore.json "$out/"
+          fi
+          if [ -f "$RUNNER_TEMP/analyzer-images.json" ]; then
+            cp "$RUNNER_TEMP/analyzer-images.json" "$out/"
+          elif [ "$PUBLISH" = "true" ]; then
+            echo "::error::a published release bundle must carry analyzer-images.json" >&2
+            exit 1
           fi
       - name: Update the Homebrew tap
         if: ${{ steps.plan.outputs.publish == 'true' }}

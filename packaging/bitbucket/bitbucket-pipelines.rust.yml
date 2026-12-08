@@ -1,0 +1,33 @@
+image: rust:1-bookworm
+
+definitions:
+  caches:
+    cargo-registry:
+      key:
+        files:
+          - Cargo.lock
+      path: /usr/local/cargo/registry
+  services:
+    docker:
+      memory: 3072
+
+pipelines:
+  default:
+    - step:
+        name: Osty X-Ray
+        size: 2x
+        caches:
+          - cargo-registry
+          - docker
+        services:
+          - docker
+        script:
+          - export OSTY_VERSION="${OSTY_VERSION:-latest}" OSTY_INSTALL_DIR=/usr/local/bin TMPDIR="$BITBUCKET_CLONE_DIR/.osty-build/tmp" OSTY_REPORT=/tmp/osty-xray.json
+          - mkdir -p "$TMPDIR"
+          - curl -fsSL https://raw.githubusercontent.com/osty-dev/osty/main/packaging/cli/install.sh | bash
+          - cargo vendor --locked vendor > /dev/null
+          - osty xray --reachability auto --pull-analyzers --dependency-cache cargo=vendor --allow-build-scripts --format json --out "$OSTY_REPORT"
+          - cp "$OSTY_REPORT" osty-xray.json
+          - osty bitbucket publish-insights --report "$OSTY_REPORT" --pipelines-proxy
+        artifacts:
+          - osty-xray.json

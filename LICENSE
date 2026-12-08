@@ -26,6 +26,8 @@ This file is machine-checked by tools/licensecheck (mise run check:licenses).
    formal/tla/              TLA+ models, configs, mutants and verify.sh
    packaging/cli/           osty-dev/osty release, install.sh and Homebrew
                             packaging
+   packaging/bitbucket/     Bitbucket Pipelines starter pipelines for osty
+                            xray and Code Insights publishing
    .osty/policy.yaml        the policy document format and its specification
                             (the internal/engines/policy enforcement code
                             itself is source-available under tier 3)
@@ -102,7 +104,7 @@ tier a binary links is added to its license expression.
    osty-oidc-issuer   LicenseRef-Osty-Proprietary
 
 The osty CLI links the source-available policy evaluator, edge cache,
-reachability engine, and AI artifact vetting engine from internal/engines/,
-composed by internal/edge/ostycmd, for local osty policy, explain, verify,
-xray, waiver, and airgap import, so its binary is distributed under both
-licenses.
+reachability engine, AI artifact vetting engine, and Bitbucket Code Insights
+client from internal/engines/, composed by internal/edge/ostycmd, for local
+osty policy, explain, verify, xray, waiver, airgap import, and bitbucket
+publish-insights, so its binary is distributed under both licenses.

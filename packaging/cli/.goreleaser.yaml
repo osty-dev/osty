@@ -8,6 +8,7 @@ before:
   hooks:
     - go mod verify
     - '{{ if .IsSnapshot }}true{{ else }}packaging/cli/release.sh check-keys "{{ envOrDefault "OSTY_PINNED_ADVISORY_KEYS" "" }}"{{ end }}'
+    - '{{ if .IsSnapshot }}true{{ else }}packaging/cli/release.sh check-analyzer-images "{{ envOrDefault "OSTY_PINNED_ANALYZER_IMAGES" "" }}"{{ end }}'
 
 builds:
   - id: osty
@@ -20,9 +21,10 @@ builds:
     ldflags:
       - -s -w -X github.com/osty-io/osty/internal/shared/buildinfo.version={{ .Version }}
       - -X github.com/osty-io/osty/internal/shared/xray.PinnedAdvisoryKeys={{ envOrDefault "OSTY_PINNED_ADVISORY_KEYS" "" }}
+      - -X github.com/osty-io/osty/internal/shared/reachwire.PinnedAnalyzerImages={{ envOrDefault "OSTY_PINNED_ANALYZER_IMAGES" "" }}
     hooks:
       post:
-        - '{{ if .IsSnapshot }}true{{ else }}packaging/cli/release.sh verify-binary "{{ .Path }}" "{{ envOrDefault "OSTY_PINNED_ADVISORY_KEYS" "" }}"{{ end }}'
+        - '{{ if .IsSnapshot }}true{{ else }}packaging/cli/release.sh verify-binary "{{ .Path }}" "{{ envOrDefault "OSTY_PINNED_ADVISORY_KEYS" "" }}" "{{ envOrDefault "OSTY_PINNED_ANALYZER_IMAGES" "" }}"{{ end }}'
     goos:
       - linux
       - darwin
@@ -110,3 +112,4 @@ release:
     Verify a download against `checksums.txt` before you run it, or install with `packaging/cli/install.sh`, which checks the SHA-256 first.
     `checksums.txt.sigstore.json` is the keyless Sigstore signature of `checksums.txt` from the `release-cli.yml` workflow on this tag; check it with `cosign verify-blob --bundle checksums.txt.sigstore.json --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity https://github.com/osty-dev/osty/.github/workflows/release-cli.yml@refs/tags/{{ .Tag }} checksums.txt`.
     `osty` is distributed under `Apache-2.0 AND LicenseRef-Osty-Source-Available`; `osty-sensor` is distributed under `Apache-2.0`.
+    Each `osty` binary pins the multi-arch `ghcr.io/osty-dev/*-analyzer@sha256:...` digests published by `release-cli.yml` (`LicenseRef-Osty-Source-Available`, signed with keyless Sigstore cosign); pass `osty xray --reachability auto --pull-analyzers` to pull them explicitly.

@@ -46,3 +46,6 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+The test fixture tools/threat-radar/testdata/osv-schema-1.6.0.json is an unmodified copy of validation/schema.json from the OSV schema project (https://github.com/ossf/osv-schema, tag v1.6.0, commit 21c7653f2e948af769618c3b91b94a54d2935ac1).
+It is licensed under the Apache License 2.0 (SPDX: Apache-2.0); see licenses/LICENSE-APACHE-2.0.
