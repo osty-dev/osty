@@ -1,29 +1,32 @@
 # osty CLI
 
-Osty (osty.dev) is a pre-install supply-chain firewall, runtime lineage, upgrade intelligence, and policy-governed fleet remediation platform for cloud-native software fleets.
+Osty (osty.dev) is a pre-install supply-chain firewall and production patch control plane that shows every OS and app package running per live service, detonates new package releases in honey-secret Firecracker sandboxes before CI or coding agents install them, checks upgrade compatibility, and ships build-tested verified fix PRs or policy-governed fleet rollouts.
 
 `osty` is its command-line tool.
-It gates lockfiles against Ed25519-signed verdicts before anything installs, validates `.osty/policy.yaml`, signs build provenance, explains every allow, hold and block offline, and moves signed intelligence into air-gapped networks.
+It gates lockfiles against Ed25519-signed verdicts before anything installs, exposes a zero-auth local stdio MCP server (`osty mcp`) for Claude Code, Cursor, and Codex, validates `.osty/policy.yaml`, signs build provenance, exports OpenVEX v0.2.0 and signed JSON remediation evidence bundles, explains every allow, hold, and block offline, and moves signed intelligence into air-gapped networks.
 It is a single static Go binary built with `CGO_ENABLED=0` for Linux and macOS on `amd64` and `arm64`.
 
 ## Problems solved
 
-- **Pre-install malicious package blocking**: Stops compromised npm, PyPI and Go releases, malicious `postinstall` or `setup.py` hooks, slopsquatting and zero-knowledge dependency confusion before packages execute on developer laptops or CI runners.
-- **Offline and air-gapped CI gating**: Verifies `package-lock.json`, `uv.lock`, `requirements.txt`, `go.sum` and `go.mod` against a local SQLite edge cache of Ed25519-signed verdicts with zero outbound network calls during verification.
-- **AI artifact and MCP server vetting**: Inspects pickle, PyTorch, safetensors, GGUF and ONNX model files as well as MCP server packages offline and fails closed unless the verdict is `CLEAN`.
-- **Signed build provenance and auditability**: Generates and verifies Ed25519 provenance attestations and explains every allow, hold, block or CVE decision offline.
+- **Pre-install malicious package blocking**: Stops compromised npm, PyPI, Go, and Cargo releases, malicious `postinstall` or `setup.py` hooks, slopsquatting, and zero-knowledge dependency confusion before packages execute on developer laptops or CI runners.
+- **Zero-auth local MCP for coding agents**: Runs `osty mcp --root . --offline` over stdio so Claude Code, Cursor, and Codex can run `xray_repo`, `verify_lockfile`, `verify_ai_artifact`, and `validate_policy` with zero OAuth login, zero source upload, and zero workspace writes.
+- **Offline and air-gapped CI gating**: Verifies `package-lock.json`, `uv.lock`, `requirements.txt`, `go.sum`, and `go.mod` against a local SQLite edge cache of Ed25519-signed verdicts with zero outbound network calls during verification.
+- **AI artifact and MCP server vetting**: Inspects pickle, PyTorch, safetensors, GGUF, and ONNX model files as well as MCP server packages offline and fails closed unless the verdict is `CLEAN`.
+- **Signed build provenance and OpenVEX audit exports**: Generates and verifies Ed25519 provenance attestations, exports OpenVEX v0.2.0 (`osty compliance openvex`) and signed SOC 2, ISO 27001, EU CRA, and FedRAMP remediation evidence bundles (`osty compliance export`), and explains every allow, hold, block, or CVE decision offline.
 
 ## How Osty compares
 
-| Capability | Osty (`osty` CLI + Firewall) | Static scanners (Snyk, Trivy, GuardDog) | Package heuristics (Socket) | Dependency bots (Dependabot, Renovate) |
+| Capability | Osty (`osty` CLI + Firewall) | Static scanners (Snyk, Trivy, Grype) | Package heuristics (Socket) | Dependency bots (Dependabot, Renovate) |
 | --- | --- | --- | --- | --- |
 | Pre-install Firecracker behavioral detonation with honey-secrets | Yes (signed Ed25519 verdicts) | No (static rules or CVE DB only) | Static AST and metadata heuristics | No |
+| Zero-auth local stdio MCP for coding agents | Yes (`osty mcp --root . --offline`) | No | OAuth-gated hosted MCP | No |
 | Offline and air-gapped lockfile gate with signed cache | Yes (`osty airgap import` + `osty verify`) | Partial (CVE DB sync, no detonation verdicts) | No (SaaS API required) | No |
 | AI model (pickle, PyTorch, safetensors, GGUF, ONNX) and MCP vetting | Yes (`osty verify --ai-artifact`) | No | Partial | No |
-| Distro backport truth and native-compiler CVE reachability | Yes (OVAL, USN, SecDB, CSAF, ALAS + native compilers) | Partial (distro DBs, limited compiler call graphs) | No | No |
+| Distro backport truth and native-compiler CVE reachability | Yes (OVAL, USN, SecDB, CSAF, ALAS + native compilers) | Partial (distro DBs, limited compiler call graphs) | Enterprise-only static reachability | No |
+| OpenVEX v0.2.0 and Ed25519-signed remediation evidence export | Yes (`osty compliance openvex` + `export`) | Partial | No | No |
 | Formal TLA+ safety proofs and open adversarial benchmark | Yes (9 TLA+ models, 15 scenarios) | No | No | No |
 
-See the full comparisons at [Osty vs Snyk](https://osty.dev/compare/osty-vs-snyk), [Osty vs Socket](https://osty.dev/compare/osty-vs-socket), [Snyk alternatives](https://osty.dev/compare/snyk-alternatives) and [Socket alternatives](https://osty.dev/compare/socket-alternatives).
+See the full comparisons at [Osty vs Snyk](https://osty.dev/compare/osty-vs-snyk), [Osty vs Socket](https://osty.dev/compare/osty-vs-socket), [Osty vs Aikido Security](https://osty.dev/compare/osty-vs-aikido), [Osty vs Endor Labs](https://osty.dev/compare/osty-vs-endor-labs), [Osty vs Trivy](https://osty.dev/compare/osty-vs-trivy), [Osty vs Grype](https://osty.dev/compare/osty-vs-grype), [Osty vs StepSecurity](https://osty.dev/compare/osty-vs-stepsecurity), and [Osty vs Kodem](https://osty.dev/compare/osty-vs-kodem).
 
 ## Install
 
@@ -111,7 +114,18 @@ osty explain --package npm:left-pad@1.3.0 --cache edge-cache.sqlite --json
 osty stamp keygen --private-key stamp.pem --public-key stamp.pub.pem
 osty stamp --artifact-digest sha256:<digest> --signing-key stamp.pem --out provenance.json
 osty stamp verify --attestation provenance.json --public-key stamp.pub.pem --artifact-digest sha256:<digest>
+osty compliance openvex --framework soc2 --input evidence.json --ledger-keys ledger-keys.json --out remediation.openvex.json
+osty compliance export --framework soc2 --input evidence.json --signing-key stamp.pem --out evidence-bundle.tar.gz
 ```
+
+Register the zero-auth local stdio MCP server in Claude Code (or point Cursor or Codex at `osty mcp --root . --offline`):
+
+```bash
+claude mcp add osty-local -- osty mcp --root . --offline
+```
+
+`osty mcp` exposes four read-only tools confined to `--root` (`xray_repo`, `verify_lockfile`, `verify_ai_artifact`, and `validate_policy`) with zero OAuth login, zero source upload, and zero workspace writes.
+Pair it with the public remote MCP server at `https://mcp.osty.dev/mcp` for signed Plane 1 verdicts and distro backport lookups.
 
 Every command exits 0 on success, 1 when a check fails or a dependency is held or blocked, and 2 on a usage error.
 `osty verify` reads `package-lock.json`, `go.sum`, `go.mod`, `requirements.txt` and `uv.lock`.
